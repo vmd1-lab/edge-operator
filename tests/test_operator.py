@@ -90,3 +90,24 @@ def test_patch_daemonset_uses_typed_client_defaults(monkeypatch):
     assert (name, ns) == ("edge-sites", "vmd1-web")
     assert body["spec"]["template"]["metadata"]["annotations"]["edge.vmd1.dev/secrets-hash"] == "abc"
     assert body["spec"]["template"]["spec"]["containers"] == [{"name": "edge"}]
+
+
+def test_set_status_sends_a_json_merge_patch_to_the_status_subresource(monkeypatch):
+    """CRs reject strategic merge patches and the generated *_status method takes no content type."""
+    import controller
+
+    calls = []
+
+    class ApiClient:
+        def call_api(self, path, method, header_params=None, body=None, **kw):
+            calls.append((path, method, header_params, body))
+
+    class Custom:
+        api_client = ApiClient()
+
+    monkeypatch.setattr(controller, "apis", lambda: (Custom(), None, None, None))
+    controller.set_status("gossip", phase="Building", message="x")
+    path, method, headers, body = calls[0]
+    assert path == "/apis/edge.vmd1.dev/v1alpha1/namespaces/vmd1-web/edgesites/gossip/status"
+    assert method == "PATCH" and headers["Content-Type"] == "application/merge-patch+json"
+    assert body == {"status": {"phase": "Building", "message": "x"}}

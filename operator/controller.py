@@ -97,10 +97,18 @@ def list_sites() -> list[dict]:
     return custom.list_namespaced_custom_object(GROUP, VERSION, NS, PLURAL)["items"]
 
 
-def set_status(name: str, **fields):
+def merge_patch(path: str, body: dict, query: list | None = None):
+    """JSON merge patch for custom resources. The generated `*_status` method does not accept a content type and
+    the default for a dict body is a strategic merge patch, which CRs reject, so call the API client directly."""
     custom, *_ = apis()
-    custom.patch_namespaced_custom_object_status(GROUP, VERSION, NS, PLURAL, name, {"status": fields},
-                                                 _content_type=JSON_MERGE)
+    return custom.api_client.call_api(
+        path, "PATCH", header_params={"Accept": "application/json", "Content-Type": JSON_MERGE}, body=body,
+        query_params=query or [], response_type="object", auth_settings=["BearerToken"],
+        _return_http_data_only=True)
+
+
+def set_status(name: str, **fields):
+    merge_patch(f"/apis/{GROUP}/{VERSION}/namespaces/{NS}/{PLURAL}/{name}/status", {"status": fields})
 
 
 def hosts_of(site: dict) -> list[str]:
