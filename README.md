@@ -32,7 +32,7 @@ spec:
   type: auto               # auto | static | worker
   serve:                   # static sites: the serve config (the default source, see below)
     build: {engine: static, output_dir: public}
-    serving: {error_pages: {404: /404.html}}
+    serving: {error_pages: {"404": /404.html}}   # quote numeric keys in EdgeSite manifests
   # secretRef: my-worker-secrets   (Worker secrets)   env: production   (wrangler [env.x])
   # repoSecretRef: git-token       (private repos, key "token")
 ```

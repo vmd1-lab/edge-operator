@@ -164,7 +164,7 @@ spec:
   serve:                     # static sites: the serve config from section 2 (omit only if the repo has an edge-serve.yml)
     build: {engine: static, output_dir: web/public}
     serving:
-      error_pages: {404: /404.html}
+      error_pages: {"404": /404.html}
   # type: static             # only if the repo contains both an edge-serve.yml and a wrangler config
   # schedule: "0 3 * * *"    # optional: rebuild on this cron (UTC), e.g. for sites that pull remote data at build time
   # env: production          # workers only: which [env.<name>] to use
@@ -173,6 +173,8 @@ spec:
 ```
 
 How to fill it in:
+- **Quote numeric map keys** in the manifest (`"404": /404.html`, not `404: /404.html`): Flux's kustomize cannot
+  convert integer-keyed maps and the whole `applications` layer stops reconciling. (In a repo `edge-serve.yml` unquoted keys are fine.)
 - **`serve`**: static sites: the config from section 2, as YAML under `spec.serve`. Omit it only when you committed an
   `edge-serve.yml` to the repo instead. Not for Workers.
 - **`name`**: derived from the repo name; it must be unique, so ask the owner if unsure.
