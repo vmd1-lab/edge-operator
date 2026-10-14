@@ -433,8 +433,7 @@ def reconcile_routing(served: list[dict], sites: list[dict]):
                       "edge-sites") is None:
             custom.create_namespaced_custom_object("traefik.io", "v1alpha1", NS, "ingressroutes", body)
         else:
-            custom.patch_namespaced_custom_object("traefik.io", "v1alpha1", NS, "ingressroutes", "edge-sites",
-                                                  body, _content_type=JSON_MERGE)
+            merge_patch(f"/apis/traefik.io/v1alpha1/namespaces/{NS}/ingressroutes/edge-sites", body)
     else:
         ignore_404(custom.delete_namespaced_custom_object, "traefik.io", "v1alpha1", NS, "ingressroutes",
                    "edge-sites")

@@ -153,3 +153,40 @@ def test_invalid_inline_serve_config_marks_the_site_invalid(monkeypatch):
     assert controller.validate_site(ok, [ok]) is None
     assert "build.engine" in controller.validate_site(bad, [bad])
     assert "static sites" in controller.validate_site(worker, [worker])
+
+def test_no_unsupported_content_type_kwargs():
+    """kubernetes client 31 rejects `_content_type` on the typed and generated custom-object patch methods (it has
+    bitten the operator three times). All custom-resource patches must go through merge_patch()."""
+    import pathlib
+    import re
+    src = (pathlib.Path(__file__).parents[1] / "operator" / "controller.py").read_text()
+    assert not re.search(r"\b_content_type\s*=", src)
+
+
+def test_ingressroute_is_updated_with_a_merge_patch(monkeypatch):
+    import controller
+
+    calls = []
+
+    class ApiClient:
+        def call_api(self, path, method, header_params=None, body=None, **kw):
+            calls.append((path, method, header_params["Content-Type"], body))
+
+    class Custom:
+        api_client = ApiClient()
+
+        def get_namespaced_custom_object(self, *a):
+            return {"metadata": {"name": "edge-sites"}}  # already exists -> patch
+
+    class Batch:
+        def list_namespaced_cron_job(self, *a, **kw):
+            return type("L", (), {"items": []})()
+
+    monkeypatch.setattr(controller, "apis", lambda: (Custom(), None, Batch(), None))
+    served = [{"name": "a", "domain": "a.vmd1.dev", "aliases": [], "type": "static"},
+              {"name": "b", "domain": "b.vmd1.dev", "aliases": [], "type": "static"}]
+    controller.reconcile_routing(served, [])
+    path, method, ctype, body = calls[0]
+    assert path == "/apis/traefik.io/v1alpha1/namespaces/vmd1-web/ingressroutes/edge-sites"
+    assert method == "PATCH" and ctype == "application/merge-patch+json"
+    assert [r["match"] for r in body["spec"]["routes"]] == ["Host(`a.vmd1.dev`)", "Host(`b.vmd1.dev`)"]
