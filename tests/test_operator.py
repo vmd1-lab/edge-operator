@@ -1,0 +1,74 @@
+import copy
+
+import pytest
+import jobs
+
+SITE = {"apiVersion": "edge.vmd1.dev/v1alpha1", "kind": "EdgeSite",
+        "metadata": {"name": "docs", "namespace": "vmd1-web", "uid": "u-1"},
+        "spec": {"domain": "docs.vmd1.dev", "aliases": ["www.docs.vmd1.dev"], "repo": "https://github.com/vmd1/docs",
+                 "branch": "main", "path": "web"}}
+CFG = {"builder_image": "ghcr.io/vmd1/edge-builder:latest", "runtime_image": "ghcr.io/vmd1/edge-runtime:latest",
+       "kaniko_image": "gcr.io/kaniko-project/executor:v1.23.2", "curl_image": "curlimages/curl:8",
+       "registry_internal": "registry.registry.svc.cluster.local:5000", "registry_public": "registry.example.com"}
+
+
+def test_build_job_pinned_to_uk_home_amd64():
+    job = jobs.build_job(SITE, 3, ["TOKEN"], CFG)
+    pod = job["spec"]["template"]["spec"]
+    assert pod["nodeSelector"] == {"topology.kubernetes.io/zone": "uk-home", "kubernetes.io/arch": "amd64"}
+    assert "tolerations" not in pod
+    assert "--path" in pod["initContainers"][0]["args"]
+    assert any("registry.registry.svc.cluster.local:5000/edge/site-docs:3-" in a
+               for a in pod["containers"][0]["args"])
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda p: p.pop("nodeSelector"),
+    lambda p: p.update(nodeSelector={"topology.kubernetes.io/zone": "uk-cloud"}),
+    lambda p: p.update(nodeName="zeus-01"),
+    lambda p: p.update(tolerations=[{"operator": "Exists"}]),
+    lambda p: p.update(tolerations=[{"key": "node-role", "operator": "Equal", "value": "ingress"}]),
+])
+def test_assert_uk_home_rejects_edge_placement(mutate):
+    job = copy.deepcopy(jobs.build_job(SITE, 1, [], CFG))
+    mutate(job["spec"]["template"]["spec"])
+    with pytest.raises(jobs.PlacementError):
+        jobs.assert_uk_home(job)
+
+
+def test_site_hash_changes_with_spec_secrets_and_trigger():
+    base = jobs.site_hash(SITE["spec"], [])
+    assert base == jobs.site_hash(SITE["spec"], [])
+    assert base != jobs.site_hash({**SITE["spec"], "path": "x"}, [])
+    assert base != jobs.site_hash(SITE["spec"], ["A"])
+    assert base != jobs.site_hash(SITE["spec"], [], "123")
+
+
+def test_manifest_lists_digests_and_is_deterministic():
+    entries = [{"name": "docs", "imageRef": "r:5000/edge/site-docs@sha256:aa", "domain": "docs.dev",
+                "aliases": ["www.docs.dev"], "type": "static", "crons": []}]
+    m = jobs.manifest(entries, CFG)
+    assert m["registry"] == "http://registry.registry.svc.cluster.local:5000"
+    assert m["sites"][0] == {"name": "docs", "repo": "edge/site-docs", "digest": "sha256:aa", "domain": "docs.dev",
+                             "aliases": ["www.docs.dev"], "type": "static"}
+    assert m["version"] == jobs.manifest(entries, CFG)["version"]
+    entries[0]["imageRef"] = "r:5000/edge/site-docs@sha256:bb"
+    assert m["version"] != jobs.manifest(entries, CFG)["version"]
+
+
+def test_ingress_route_hosts_and_middlewares():
+    r = jobs.ingress_route([
+        {"name": "docs", "domain": "docs.vmd1.dev", "aliases": ["www.docs.vmd1.dev"], "type": "static"},
+        {"name": "w", "domain": "w.vmd1.dev", "aliases": [], "type": "worker"}])
+    a, b = r["spec"]["routes"]
+    assert a["match"] == "Host(`docs.vmd1.dev`) || Host(`www.docs.vmd1.dev`)"
+    assert {"name": "static-cache-headers"} in a["middlewares"]
+    assert {"name": "static-cache-headers"} not in b["middlewares"]
+    assert a["services"][0]["name"] == "edge-sites"
+
+
+def test_cron_job():
+    cj = jobs.cron_job("w", "w.vmd1.dev", 0, "*/5 * * * *", SITE, CFG)
+    assert cj["spec"]["schedule"] == "*/5 * * * *"
+    assert cj["spec"]["jobTemplate"]["spec"]["template"]["spec"]["nodeSelector"]["topology.kubernetes.io/zone"] == "uk-home"
+    assert "cron=%2A%2F5%20%2A%20%2A%20%2A%20%2A" in cj["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["command"][2]

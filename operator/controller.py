@@ -1,0 +1,508 @@
+"""edge-operator: reconciles EdgeSite resources into built site images, a published manifest, and routing.
+
+Flow
+  EdgeSite --(timer)--> build Job (uk-home only) --> site image in the in-cluster registry
+  built sites      --> ConfigMap/edge-manifest; the edge agents in every edge pod fetch only the changed
+                       site layers from the registry and hot-swap them (no image pull, no pod restart)
+  applied on every pod --> IngressRoute/edge-sites, Worker cron CronJobs, Secret/edge-worker-secrets
+"""
+import asyncio
+import base64
+import datetime as dt
+import json
+import logging
+import os
+import re
+import secrets as pysecrets
+import subprocess
+import threading
+import urllib.request
+
+import kopf
+from croniter import croniter
+from kubernetes import client, config
+from kubernetes.client.rest import ApiException
+
+import fastbuild
+import jobs
+import schema
+
+NS = jobs.NAMESPACE
+GROUP, VERSION, PLURAL = "edge.vmd1.dev", "v1alpha1", "edgesites"
+DS_NAME, DS_CONTAINER = "edge-sites", "edge"
+STATE_CM = "edge-bundle-state"  # operator bookkeeping: published/served manifest versions
+MANIFEST_CM = "edge-manifest"
+AGENT_PORT = 9100
+SECRETS_NAME = "edge-worker-secrets"
+ANN_REBUILD = "edge.vmd1.dev/rebuild"
+ANN_SECRETS_HASH = "edge.vmd1.dev/secrets-hash"
+JSON_MERGE = "application/merge-patch+json"
+
+CFG = {
+    "builder_image": os.environ.get("BUILDER_IMAGE", "ghcr.io/vmd1/edge-builder:latest"),
+    "runtime_image": os.environ.get("RUNTIME_IMAGE", "ghcr.io/vmd1/edge-runtime:latest"),
+    "kaniko_image": os.environ.get("KANIKO_IMAGE", "gcr.io/kaniko-project/executor:v1.23.2"),
+    "curl_image": os.environ.get("CURL_IMAGE", "curlimages/curl:8.10.1"),
+    "registry_internal": os.environ.get("REGISTRY_INTERNAL", "registry.registry.svc.cluster.local:5000"),
+    "registry_public": os.environ.get("REGISTRY_PUBLIC", "registry.example.com"),
+}
+MAX_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "1"))
+POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "300"))
+FAST_PATH = os.environ.get("EDGE_FAST_PATH", "1") != "0"
+FAST_LOCK = threading.Lock()
+RETRY_FAILED_SECONDS = int(os.environ.get("RETRY_FAILED_SECONDS", "900"))
+ALLOWLIST = [re.compile(p) for p in
+             os.environ.get("EDGE_REPO_ALLOWLIST", r"^https://github\.com/vmd1/").split(",") if p]
+log = logging.getLogger("edge-operator")
+
+_loaded = False
+
+
+def apis():
+    global _loaded
+    if not _loaded:
+        try:
+            config.load_incluster_config()
+        except config.ConfigException:
+            config.load_kube_config()
+        _loaded = True
+    return client.CustomObjectsApi(), client.CoreV1Api(), client.BatchV1Api(), client.AppsV1Api()
+
+
+def now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def iso(t: dt.datetime | None = None) -> str:
+    return (t or now()).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s: str) -> dt.datetime:
+    return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+
+
+def ignore_404(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except ApiException as exc:
+        if exc.status == 404:
+            return None
+        raise
+
+
+# ----------------------------------------------------------------------------- site helpers
+
+def list_sites() -> list[dict]:
+    custom, *_ = apis()
+    return custom.list_namespaced_custom_object(GROUP, VERSION, NS, PLURAL)["items"]
+
+
+def set_status(name: str, **fields):
+    custom, *_ = apis()
+    custom.patch_namespaced_custom_object_status(GROUP, VERSION, NS, PLURAL, name, {"status": fields},
+                                                 _content_type=JSON_MERGE)
+
+
+def hosts_of(site: dict) -> list[str]:
+    spec = site["spec"]
+    return [spec["domain"], *(spec.get("aliases") or [])]
+
+
+def validate_site(site: dict, all_sites: list[dict]) -> str | None:
+    spec = site["spec"]
+    if not any(p.search(spec["repo"]) for p in ALLOWLIST):
+        return f"repo {spec['repo']} is not allowed by the operator's repo allowlist"
+    mine = site["metadata"]["name"]
+    order = lambda s: (s["metadata"]["creationTimestamp"], s["metadata"]["name"])  # noqa: E731
+    for other in all_sites:
+        if other["metadata"]["name"] == mine or order(other) > order(site):
+            continue
+        clash = set(hosts_of(site)) & set(hosts_of(other))
+        if clash:
+            return f"hostname(s) {sorted(clash)} already claimed by EdgeSite {other['metadata']['name']}"
+    if spec.get("schedule") and not croniter.is_valid(spec["schedule"]):
+        return f"invalid schedule {spec['schedule']!r}"
+    return None
+
+
+def secret_key_names(secret_name: str | None) -> list[str]:
+    if not secret_name:
+        return []
+    _, core, *_ = apis()
+    sec = ignore_404(core.read_namespaced_secret, secret_name, NS)
+    return sorted((sec.data or {}).keys()) if sec else []
+
+
+def active_job_count() -> int:
+    _, _, batch, _ = apis()
+    items = batch.list_namespaced_job(NS, label_selector=f"{jobs.LABEL_MANAGED}={jobs.MANAGER}").items
+    return sum(1 for j in items if (j.status.active or 0) > 0 or not (j.status.succeeded or j.status.failed))
+
+
+def remote_head(spec: dict) -> str | None:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    cmd = ["git"]
+    if spec.get("repoSecretRef"):
+        _, core, *_ = apis()
+        sec = ignore_404(core.read_namespaced_secret, spec["repoSecretRef"], NS)
+        if sec and sec.data and "token" in sec.data:
+            token = base64.b64decode(sec.data["token"]).decode()
+            basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+            cmd += ["-c", f"http.extraHeader=Authorization: Basic {basic}"]
+    cmd += ["ls-remote", spec["repo"], f"refs/heads/{spec.get('branch') or 'main'}"]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
+    except subprocess.SubprocessError:
+        return None
+    return out.stdout.split()[0] if out.returncode == 0 and out.stdout.strip() else None
+
+
+def pod_messages(job_name: str) -> tuple[dict, str]:
+    """(builder termination JSON, kaniko digest) from the Job's pod."""
+    _, core, *_ = apis()
+    pods = core.list_namespaced_pod(NS, label_selector=f"job-name={job_name}").items
+    build, digest = {}, ""
+    for pod in pods:
+        for cs in pod.status.init_container_statuses or []:
+            if cs.name == "build" and cs.state.terminated and cs.state.terminated.message:
+                try:
+                    build = json.loads(cs.state.terminated.message)
+                except ValueError:
+                    pass
+        for cs in pod.status.container_statuses or []:
+            if cs.name == "kaniko" and cs.state.terminated and cs.state.terminated.message:
+                digest = cs.state.terminated.message.strip()
+    return build, digest
+
+
+def job_state(job) -> str:
+    if job.status.succeeded:
+        return "succeeded"
+    if job.status.failed:
+        return "failed"
+    return "active"
+
+
+# ----------------------------------------------------------------------------- per-site reconcile
+
+def site_tick(site: dict, all_sites: list[dict]):
+    name = site["metadata"]["name"]
+    spec = site["spec"]
+    st = site.get("status") or {}
+    _, _, batch, _ = apis()
+
+    err = validate_site(site, all_sites)
+    if err:
+        if st.get("message") != err or st.get("phase") != "Invalid":
+            set_status(name, phase="Invalid", message=err)
+        return
+
+    if st.get("buildJob"):
+        job = ignore_404(batch.read_namespaced_job, st["buildJob"], NS)
+        if job is None:
+            set_status(name, buildJob=None, phase="Failed", message="build job disappeared",
+                       failedHash=st.get("buildHash"), failedAt=iso())
+            return
+        state = job_state(job)
+        if state == "active":
+            if st.get("phase") != "Building":
+                set_status(name, phase="Building")
+            return
+        built, digest = pod_messages(st["buildJob"])
+        if state == "succeeded" and digest and "error" not in built:
+            set_status(name, buildJob=None, phase="Built", message="", imageRef=
+                       f"{CFG['registry_internal']}/edge/site-{name}@{digest}", builtHash=st["buildHash"],
+                       lastBuildSha=built.get("sha"), lastBuildTime=iso(), type=built.get("type"),
+                       crons=built.get("crons", []), failedHash=None, observedGeneration=site["metadata"]["generation"])
+        else:
+            msg = built.get("error") or "build job failed (see `kubectl logs job/%s -c build`)" % st["buildJob"]
+            set_status(name, buildJob=None, phase="Failed", message=msg[:1000], failedHash=st.get("buildHash"),
+                       failedAt=iso())
+        return
+
+    keys = secret_key_names(spec.get("secretRef"))
+    rebuild = (site["metadata"].get("annotations") or {}).get(ANN_REBUILD, "")
+    desired = jobs.site_hash(spec, keys, rebuild)
+
+    if st.get("failedHash") == desired and st.get("failedAt") and \
+            (now() - parse_iso(st["failedAt"])).total_seconds() < RETRY_FAILED_SECONDS:
+        return
+
+    reason = None
+    if not st.get("imageRef") or st.get("builtHash") != desired:
+        reason = "spec changed or never built"
+    else:
+        last_poll = parse_iso(st["lastPoll"]) if st.get("lastPoll") else None
+        if last_poll is None or (now() - last_poll).total_seconds() >= POLL_SECONDS:
+            head = remote_head(spec)
+            set_status(name, lastPoll=iso())
+            if head and head != st.get("lastBuildSha"):
+                reason = f"new commit {head[:8]}"
+        if not reason and spec.get("schedule") and st.get("lastBuildTime"):
+            nxt = croniter(spec["schedule"], parse_iso(st["lastBuildTime"])).get_next(dt.datetime)
+            if nxt.replace(tzinfo=dt.timezone.utc) <= now():
+                reason = "scheduled rebuild"
+    if not reason:
+        return
+    seq = int(st.get("buildSeq", 0)) + 1
+    if FAST_PATH and try_fast_build(site, seq, desired, reason):
+        return
+    if active_job_count() >= MAX_JOBS:
+        if st.get("phase") not in ("Pending", "Building"):
+            set_status(name, phase="Pending", message="waiting for a free build slot")
+        return
+
+    job = jobs.build_job(site, seq, keys, CFG)
+    batch.create_namespaced_job(NS, job)
+    log.info("site %s: started %s (%s)", name, job["metadata"]["name"], reason)
+    set_status(name, buildJob=job["metadata"]["name"], buildSeq=seq, buildHash=desired, phase="Building",
+               message=reason)
+
+
+def try_fast_build(site: dict, seq: int, desired: str, reason: str) -> bool:
+    """Plain static sites (no install/command) are built in-process. False = use the build Job."""
+    name = site["metadata"]["name"]
+    spec = site["spec"]
+    token = None
+    if spec.get("repoSecretRef"):
+        _, core, *_ = apis()
+        sec = ignore_404(core.read_namespaced_secret, spec["repoSecretRef"], NS)
+        if sec and sec.data and "token" in sec.data:
+            token = base64.b64decode(sec.data["token"]).decode()
+    tag = f"{seq}-{jobs.sha8(name, seq, spec.get('repo'))}"
+    with FAST_LOCK:  # one at a time keeps memory and disk use flat
+        set_status(name, phase="Building", message=f"fast path: {reason}")
+        try:
+            res = fastbuild.build_and_push(spec, name, tag, token, CFG["registry_internal"])
+        except fastbuild.NotEligible:
+            return False
+        except (schema.ConfigError, subprocess.SubprocessError, OSError) as exc:
+            set_status(name, phase="Failed", message=str(exc)[:1000], failedHash=desired, failedAt=iso(),
+                       buildSeq=seq)
+            return True
+        set_status(name, buildJob=None, buildSeq=seq, phase="Built", message="",
+                   imageRef=f"{CFG['registry_internal']}/edge/site-{name}@{res['digest']}", builtHash=desired,
+                   lastBuildSha=res["sha"], lastBuildTime=iso(), type="static", crons=[], failedHash=None,
+                   observedGeneration=site["metadata"]["generation"])
+        log.info("site %s: fast-path build %s (%s)", name, res["sha"][:8], reason)
+        return True
+
+
+# ----------------------------------------------------------------------------- bundle loop
+
+def read_state() -> dict:
+    _, core, *_ = apis()
+    cm = ignore_404(core.read_namespaced_config_map, STATE_CM, NS)
+    return dict(cm.data or {}) if cm else {}
+
+
+def write_state(state: dict):
+    _, core, *_ = apis()
+    body = {"metadata": {"name": STATE_CM, "namespace": NS, "labels": {jobs.LABEL_MANAGED: jobs.MANAGER}},
+            "data": {k: v for k, v in state.items() if v is not None}}
+    if ignore_404(core.read_namespaced_config_map, STATE_CM, NS) is None:
+        core.create_namespaced_config_map(NS, body)
+    else:
+        core.replace_namespaced_config_map(STATE_CM, NS, body)
+
+
+def sync_worker_secrets(sites: list[dict]) -> str:
+    """Aggregate Worker secrets into Secret/edge-worker-secrets; returns a content hash."""
+    _, core, *_ = apis()
+    existing = ignore_404(core.read_namespaced_secret, SECRETS_NAME, NS)
+    cur = dict(existing.data or {}) if existing else {}
+    token = cur.get("EDGE_CRON_TOKEN") or base64.b64encode(pysecrets.token_urlsafe(32).encode()).decode()
+    data = {"EDGE_CRON_TOKEN": token}
+    for s in sites:
+        ref = s["spec"].get("secretRef")
+        if not ref or s.get("status", {}).get("type") != "worker":
+            continue
+        src = ignore_404(core.read_namespaced_secret, ref, NS)
+        for key, val in ((src.data or {}) if src else {}).items():
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+                data[re.sub(r"[^A-Za-z0-9]", "_", s["metadata"]["name"]).upper() + "__" + key] = val
+    if data != cur:
+        body = client.V1Secret(metadata=client.V1ObjectMeta(name=SECRETS_NAME, namespace=NS,
+                               labels={jobs.LABEL_MANAGED: jobs.MANAGER}), data=data)
+        if existing is None:
+            core.create_namespaced_secret(NS, body)
+        else:
+            core.replace_namespaced_secret(SECRETS_NAME, NS, body)
+    return jobs.sha8(sorted(data.items()))
+
+
+def patch_daemonset(image: str | None, secrets_hash: str):
+    _, _, _, apps = apis()
+    container = {"name": DS_CONTAINER}
+    if image:
+        container["image"] = image
+    body = {"spec": {"template": {"metadata": {"annotations": {ANN_SECRETS_HASH: secrets_hash}},
+                                  "spec": {"containers": [container]}}}}
+    apps.patch_namespaced_daemon_set(DS_NAME, NS, body, _content_type="application/strategic-merge-patch+json")
+
+
+def daemonset():
+    _, _, _, apps = apis()
+    return apps.read_namespaced_daemon_set(DS_NAME, NS)
+
+
+def agent_statuses() -> list[dict | None]:
+    """/status of every edge pod (None when unreachable)."""
+    _, core, *_ = apis()
+    out = []
+    for pod in core.list_namespaced_pod(NS, label_selector="app=edge-sites").items:
+        if pod.status.phase != "Running" or not pod.status.pod_ip:
+            out.append(None)
+            continue
+        try:
+            with urllib.request.urlopen(f"http://{pod.status.pod_ip}:{AGENT_PORT}/status", timeout=3) as r:
+                out.append(json.loads(r.read()))
+        except (OSError, ValueError):
+            out.append(None)
+    return out
+
+
+def publish_manifest(man: dict):
+    _, core, *_ = apis()
+    body = client.V1ConfigMap(metadata=client.V1ObjectMeta(name=MANIFEST_CM, namespace=NS,
+                              labels={jobs.LABEL_MANAGED: jobs.MANAGER}),
+                              data={"manifest.json": json.dumps(man, sort_keys=True)})
+    if ignore_404(core.read_namespaced_config_map, MANIFEST_CM, NS) is None:
+        core.create_namespaced_config_map(NS, body)
+    else:
+        core.replace_namespaced_config_map(MANIFEST_CM, NS, body)
+
+
+def published_version() -> str | None:
+    _, core, *_ = apis()
+    cm = ignore_404(core.read_namespaced_config_map, MANIFEST_CM, NS)
+    if not cm or not cm.data or "manifest.json" not in cm.data:
+        return None
+    return json.loads(cm.data["manifest.json"]).get("version")
+
+
+def mark_sites(entries: list[dict], **fields):
+    for e in entries:
+        try:
+            set_status(e["name"], **fields)
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+
+
+def reconcile_routing(served: list[dict], sites: list[dict]):
+    """IngressRoute + Worker cron CronJobs for what is actually being served."""
+    custom, _, batch, _ = apis()
+    if served:
+        body = jobs.ingress_route(served)
+        if ignore_404(custom.get_namespaced_custom_object, "traefik.io", "v1alpha1", NS, "ingressroutes",
+                      "edge-sites") is None:
+            custom.create_namespaced_custom_object("traefik.io", "v1alpha1", NS, "ingressroutes", body)
+        else:
+            custom.patch_namespaced_custom_object("traefik.io", "v1alpha1", NS, "ingressroutes", "edge-sites",
+                                                  body, _content_type=JSON_MERGE)
+    else:
+        ignore_404(custom.delete_namespaced_custom_object, "traefik.io", "v1alpha1", NS, "ingressroutes",
+                   "edge-sites")
+
+    by_name = {s["metadata"]["name"]: s for s in sites}
+    desired = {}
+    for e in served:
+        site = by_name.get(e["name"])
+        if site and e.get("type") == "worker":
+            for i, expr in enumerate(e.get("crons", [])):
+                cj = jobs.cron_job(e["name"], e["domain"], i, expr, site, CFG)
+                desired[cj["metadata"]["name"]] = cj
+    existing = {c.metadata.name for c in batch.list_namespaced_cron_job(
+        NS, label_selector=f"{jobs.LABEL_MANAGED}={jobs.MANAGER},{jobs.LABEL_KIND}=cron").items}
+    for name, cj in desired.items():
+        if name in existing:
+            batch.replace_namespaced_cron_job(name, NS, cj)
+        else:
+            batch.create_namespaced_cron_job(NS, cj)
+    for name in existing - set(desired):
+        ignore_404(batch.delete_namespaced_cron_job, name, NS)
+
+
+def manifest_tick():
+    """Publish the desired site set and wait until every edge pod has applied it."""
+    sites = list_sites()
+    secrets_hash = sync_worker_secrets(sites)
+    entries = sorted(({"name": s["metadata"]["name"], "imageRef": s["status"]["imageRef"],
+                       "domain": s["spec"]["domain"], "aliases": s["spec"].get("aliases") or [],
+                       "type": s["status"].get("type"), "crons": s["status"].get("crons", [])}
+                      for s in sites if (s.get("status") or {}).get("imageRef")
+                      and validate_site(s, sites) is None), key=lambda e: e["name"])
+    man = jobs.manifest(entries, CFG)
+    want = man["version"]
+    state = read_state()
+    served = json.loads(state.get("served", "[]"))
+
+    if want != state.get("rolling") and want != state.get("servedHash") and \
+            not (not entries and not served and published_version() is None):
+        publish_manifest(man)
+        state.update(rolling=want, rollingSince=iso(), rollingEntries=json.dumps(entries))
+        write_state(state)
+        served_images = {e["name"]: e["imageRef"] for e in served}
+        mark_sites([e for e in entries if served_images.get(e["name"]) != e["imageRef"]],
+                   phase="Syncing", message="")
+        log.info("published manifest %s (%d site(s))", want, len(entries))
+    elif want == state.get("servedHash") and state.get("rolling"):
+        state.update(rolling="")  # the desired set went back to what is already served
+        write_state(state)
+
+    if state.get("rolling"):
+        statuses = agent_statuses()
+        desired_pods = daemonset().status.desired_number_scheduled or 0
+        ok = [s for s in statuses if s and s["version"] == state["rolling"]]
+        flight = json.loads(state.get("rollingEntries", "[]"))
+        if desired_pods and len(ok) >= desired_pods:
+            state.update(servedHash=state["rolling"], served=state["rollingEntries"], rolling="")
+            write_state(state)
+            served = flight
+            for e in flight:
+                mark_sites([e], phase="Ready", message="", servedImage=e["imageRef"])
+            log.info("manifest %s applied on %d pod(s)", state["servedHash"], len(ok))
+        else:
+            errs = sorted({s["error"] for s in statuses if s and s.get("error")
+                           and s.get("attempting") == state["rolling"]})
+            if errs:
+                mark_sites(flight, phase="Syncing", message=("edge pod error: " + "; ".join(errs))[:500])
+            elif (now() - parse_iso(state["rollingSince"])).total_seconds() > 900:
+                mark_sites(flight, phase="Syncing",
+                           message=f"{len(ok)}/{desired_pods} edge pods have applied the update")
+
+    reconcile_routing(served, sites)
+
+    # Worker secrets changed: bump the pod-template annotation (rolling restart picks up the new env)
+    ds = daemonset()
+    if (ds.spec.template.metadata.annotations or {}).get(ANN_SECRETS_HASH) != secrets_hash:
+        patch_daemonset(None, secrets_hash)
+        log.info("worker secrets changed; restarting edge pods")
+
+
+async def bundle_loop():
+    while True:
+        try:
+            await asyncio.to_thread(manifest_tick)
+        except Exception:  # noqa: BLE001 - keep the loop alive
+            log.exception("manifest tick failed")
+        await asyncio.sleep(15)
+
+
+# ----------------------------------------------------------------------------- kopf wiring
+
+@kopf.on.startup()
+async def startup(settings: kopf.OperatorSettings, **_):
+    settings.posting.level = logging.WARNING
+    settings.persistence.progress_storage = kopf.AnnotationsProgressStorage(prefix="edge.vmd1.dev")
+    asyncio.get_running_loop().create_task(bundle_loop())
+
+
+@kopf.timer(GROUP, VERSION, PLURAL, interval=15, idle=5, initial_delay=3)
+def tick(body, logger, **_):
+    site = dict(body)
+    try:
+        site_tick(site, list_sites())
+    except Exception:  # noqa: BLE001
+        logger.exception("site tick failed for %s", site["metadata"]["name"])

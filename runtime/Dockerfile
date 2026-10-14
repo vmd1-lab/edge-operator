@@ -1,0 +1,18 @@
+# Edge runtime: nginx + workerd + edge-agent. Content is synced at runtime, so this image changes rarely.
+# Build with the edge-services/ directory as context.
+FROM node:20-bookworm-slim AS workerd
+ARG WORKERD_VERSION=1.20261014.1
+RUN npm install --prefix /opt/wd "workerd@${WORKERD_VERSION}" \
+ && cp "$(find /opt/wd/node_modules/@cloudflare -name workerd -type f | head -1)" /usr/local/bin/workerd
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nginx-light python3 ca-certificates \
+ && rm -rf /var/lib/apt/lists/* /etc/nginx/sites-enabled /etc/nginx/conf.d/* \
+ && mkdir -p /srv/edge /run/edge
+COPY --from=workerd /usr/local/bin/workerd /usr/local/bin/workerd
+COPY runtime/nginx.conf /etc/nginx/nginx.conf
+COPY runtime/edge_agent.py /app/edge_agent.py
+COPY builder/bundle.py builder/render.py /app/
+EXPOSE 80 9100
+ENTRYPOINT ["python3", "-u", "/app/edge_agent.py"]
