@@ -77,7 +77,7 @@ Engine defaults, used when a key is omitted:
 | `static` | none | none | `.` |
 | `custom` | none | **required** | `.` |
 
-Facts about the build environment: Hugo extended 0.139.3, Node 20, Bun, Git and Python 3 are available. Commands run
+Facts about the build environment: Hugo extended 0.165.0, Node 20, Bun, Git and Python 3 are available. Commands run
 as an unprivileged user in `working_dir` with `CI=true`, no secrets, a 15 minute limit and about 1.5GiB RAM. Paths
 (`working_dir`, `output_dir`) must stay inside the repo; symlinks pointing outside it are ignored. The path `/health`
 is reserved (always returns `200 OK`). Error-page files must exist inside the output folder.
