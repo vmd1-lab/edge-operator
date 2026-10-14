@@ -60,13 +60,19 @@ def safe_relpath(value: str, where: str) -> str:
 
 
 def parse_edge_serve(text: str) -> dict:
+    """Parse the contents of an edge-serve.yml file."""
     try:
         raw = yaml.safe_load(text) or {}
     except yaml.YAMLError as exc:
         raise ConfigError(f"edge-serve.yml is not valid YAML: {exc}") from exc
-    _check_keys(raw, {"version", "build", "serving"}, "edge-serve.yml")
+    return parse_edge_serve_obj(raw, "edge-serve.yml")
+
+
+def parse_edge_serve_obj(raw: dict, where: str = "spec.serve") -> dict:
+    """Validate an already-parsed serve config (the same schema as edge-serve.yml; `spec.serve` on an EdgeSite)."""
+    _check_keys(raw, {"version", "build", "serving"}, where)
     if str(raw.get("version", "1")) != "1":
-        raise ConfigError("edge-serve.yml: only version \"1\" is supported")
+        raise ConfigError(f"{where}: only version \"1\" is supported")
     return {"version": "1", "build": _build(raw.get("build") or {}),
             "serving": _serving(raw.get("serving") or {})}
 

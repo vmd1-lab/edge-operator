@@ -132,6 +132,13 @@ def validate_site(site: dict, all_sites: list[dict]) -> str | None:
             return f"hostname(s) {sorted(clash)} already claimed by EdgeSite {other['metadata']['name']}"
     if spec.get("schedule") and not croniter.is_valid(spec["schedule"]):
         return f"invalid schedule {spec['schedule']!r}"
+    if spec.get("serve") is not None:
+        if spec.get("type") == "worker":
+            return "spec.serve is for static sites; remove it or set type: static"
+        try:
+            schema.parse_edge_serve_obj(spec["serve"], "spec.serve")
+        except schema.ConfigError as exc:
+            return str(exc)
     return None
 
 

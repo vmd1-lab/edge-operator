@@ -4,11 +4,13 @@ You have access to **one site repository only**. Your job is to make that repo s
 **report back the `EdgeSite` manifest inline in your final reply** (as a YAML code block). The owner will apply that
 manifest to the cluster; you do not have, and do not need, access to the cluster or the homelab repository.
 
-What you change in the site repo:
-- **Static site:** add an `edge-serve.yml` at the repo root (or in a sub-directory if the site lives in one; see `path` below).
-- **Cloudflare Worker:** make sure a `wrangler.toml|json|jsonc|yaml` exists and only uses supported features (section 3).
+What you produce:
+- **Static site:** the *serve config* (how to build and serve it, section 2). **By default it goes inline in the
+  EdgeSite manifest under `spec.serve`** (section 4), so the site repo needs no extra file. If the owner prefers it in
+  the repo, add an `edge-serve.yml` there instead; the builder uses `spec.serve` when present and falls back to the repo file.
+- **Cloudflare Worker:** make sure a `wrangler.toml|json|jsonc|yaml` exists in the repo and only uses supported features (section 3).
 
-Do not add Dockerfiles, nginx config, CI or Kubernetes files. Do not add an `edge-site.yml` file to the repo: the
+Do not add Dockerfiles, nginx config, CI or Kubernetes files, and do not add an `edge-site.yml` file to the repo: the
 `EdgeSite` manifest is delivered in your reply (section 4).
 
 ## 1. Decide the type
@@ -21,10 +23,12 @@ Do not add Dockerfiles, nginx config, CI or Kubernetes files. Do not add an `edg
 
 If the repo contains both an `edge-serve.yml` and a wrangler config, tell the owner to set `type: static` or `type: worker`.
 
-## 2. `edge-serve.yml` (static sites)
+## 2. The serve config (static sites)
 
-Place it in the **project directory**: the repo root, or the sub-directory the site lives in (then report that
-sub-directory as `path`, section 4). It is validated strictly: unknown keys or invalid values fail the build.
+The same schema is used in both places: as `spec.serve` in the EdgeSite manifest (default), or as `edge-serve.yml` in the
+project directory of the repo (fallback; the repo root, or the sub-directory the site lives in, which you then report as
+`path`). `spec.serve` wins when both exist; they are never merged. It is validated strictly: unknown keys or invalid
+values fail the build. Everything below shows the content; as `spec.serve` it is simply indented under that key.
 
 ```yaml
 version: "1"
@@ -81,7 +85,7 @@ is reserved (always returns `200 OK`). Error-page files must exist inside the ou
 Examples:
 
 ```yaml
-# 1. Serve a sub-folder as-is (no build)
+# 1. Serve a sub-folder as-is (no build): the content of spec.serve / edge-serve.yml
 version: "1"
 build: {engine: static, output_dir: web/public}
 ```
@@ -156,7 +160,11 @@ spec:
   # aliases: [www.docs.vmd1.dev]
   repo: https://github.com/vmd1/docs   # REQUIRED: the repo's https URL (from `git remote get-url origin`)
   branch: main               # the branch that should be served (usually the default branch)
-  # path: apps/web           # only if edge-serve.yml / wrangler config is not at the repo root
+  # path: apps/web           # only if the project (edge-serve.yml / wrangler config) is not at the repo root
+  serve:                     # static sites: the serve config from section 2 (omit only if the repo has an edge-serve.yml)
+    build: {engine: static, output_dir: web/public}
+    serving:
+      error_pages: {404: /404.html}
   # type: static             # only if the repo contains both an edge-serve.yml and a wrangler config
   # schedule: "0 3 * * *"    # optional: rebuild on this cron (UTC), e.g. for sites that pull remote data at build time
   # env: production          # workers only: which [env.<name>] to use
@@ -165,6 +173,8 @@ spec:
 ```
 
 How to fill it in:
+- **`serve`**: static sites: the config from section 2, as YAML under `spec.serve`. Omit it only when you committed an
+  `edge-serve.yml` to the repo instead. Not for Workers.
 - **`name`**: derived from the repo name; it must be unique, so ask the owner if unsure.
 - **`domain`**: use the hostname the owner gave you. If none was given, propose `<name>.vmd1.dev` and say it is a
   proposal. Hostnames must be lowercase. One-level names under `vmd1.dev`, `example.org`, `example.edu` and `example.net`
@@ -177,7 +187,8 @@ How to fill it in:
 
 ## 5. Definition of done (check before replying)
 
-- `edge-serve.yml` (or the wrangler config) is committed and pushed to the branch named in the manifest.
+- Static: the serve config is in the manifest's `spec.serve` (or `edge-serve.yml` is committed and pushed to the branch
+  named in the manifest). Worker: the wrangler config is committed and pushed.
 - Every key you used exists in the schema above; `output_dir` really is produced by the build (run the build locally if you can).
 - Error pages and redirect targets referenced in `serving` exist in the output.
 - No unsupported Worker features; no secrets committed to the repo.
@@ -208,7 +219,7 @@ applied it and it is routed), `Failed` (see `status.message`; the previous versi
 or when the spec changes), `Invalid` (hostname conflict or disallowed repo).
 
 Timing: the branch is polled about every 5 minutes; the manifest reaches pods in up to 1-2 minutes; a brand-new hostname is
-routed only after every edge pod has applied it. Validate an `edge-serve.yml` locally from a homelab checkout (needs
+routed only after every edge pod has applied it. Validate a serve config (`edge-serve.yml`, or the `spec.serve` mapping saved as YAML) locally from a homelab checkout (needs
 `pip install pyyaml`):
 
 ```bash

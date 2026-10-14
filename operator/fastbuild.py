@@ -38,20 +38,16 @@ def prepare(spec: dict, name: str, token: str | None, workdir: Path) -> tuple[Pa
     proj = repo / schema.safe_relpath(spec.get("path") or ".", "spec.path")
     if not proj.is_dir() or not builder.contained(proj, repo):
         raise schema.ConfigError(f"path '{spec.get('path')}' does not exist in the repository")
-    kind = builder.detect_type(proj, spec.get("type") or "auto")
+    inline = spec.get("serve")
+    kind = builder.detect_type(proj, spec.get("type") or "auto", inline is not None)
     if kind != "static":
         raise NotEligible("Worker sites use the build Job")
-    cfg_path = proj / "edge-serve.yml"
-    if not cfg_path.is_file():
-        cfg_path = proj / "edge-serve.yaml"
-    if not cfg_path.is_file():
-        raise schema.ConfigError("edge-serve.yml not found in the project directory")
-    cfg = schema.parse_edge_serve(cfg_path.read_text())
+    cfg, _source = builder.load_serve(inline, proj)
     if cfg["build"]["install"] or cfg["build"]["command"]:
         raise NotEligible("build runs commands")
     a = SimpleNamespace(name=name, domain=spec["domain"], aliases=spec.get("aliases") or [], work=str(work))
     _, rootfs = builder.make_rootfs(workdir / "out", name)
-    builder.build_static(a, proj, repo, cfg_path, builder.clean_env(work), rootfs, allow_commands=False)
+    builder.build_static(a, proj, repo, cfg, builder.clean_env(work), rootfs, allow_commands=False)
     builder.write_meta(rootfs, a, "static", sha, [])
     return rootfs, sha
 

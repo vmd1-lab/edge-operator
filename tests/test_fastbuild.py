@@ -209,3 +209,54 @@ def test_expired_token_is_refreshed_via_the_challenge(registry):
     except urllib.error.HTTPError as exc:
         assert exc.code == 404
     assert len(FakeRegistry.token_requests) == 2
+
+
+INLINE = {"build": {"engine": "static", "output_dir": "docs"},
+          "serving": {"error_pages": {404: "/404.html"}, "headers": [
+              {"pattern": "^/img/", "headers": {"Cache-Control": "public, max-age=60"}}]}}
+
+
+def _fetch(registry, res, tmp_path, monkeypatch):
+    monkeypatch.setattr(ea, "ROOT", tmp_path / "edge")
+    for d in ("store", "tmp"):
+        (tmp_path / "edge" / d).mkdir(parents=True)
+    return ea.fetch_site(registry, {"name": "docs", "repo": "edge/site-docs", "digest": res["digest"]})
+
+
+def test_inline_serve_config_is_the_default_source(tmp_path, registry, monkeypatch):
+    """No edge-serve.yml in the repo at all: spec.serve alone is enough."""
+    url = git_repo(tmp_path, {"docs/index.html": "<h1>inline</h1>", "docs/404.html": "nf"})
+    res = fastbuild.build_and_push(spec(url, serve=INLINE), "docs", "1", None, registry)
+    store = _fetch(registry, res, tmp_path, monkeypatch)
+    assert (store / "sites/docs.test/index.html").read_text() == "<h1>inline</h1>"
+    conf = (store / "edge/docs/server.conf").read_text()
+    assert "max-age=60" in conf and "error_page 404 /404.html;" in conf
+
+
+def test_inline_serve_config_wins_over_the_repo_file(tmp_path, registry, monkeypatch):
+    repo_file = "build: {engine: static, output_dir: other}\nserving: {headers: [{pattern: '^/x/', headers: {X-From: repo}}]}\n"
+    url = git_repo(tmp_path, {"edge-serve.yml": repo_file, "docs/index.html": "a", "other/index.html": "b"})
+    res = fastbuild.build_and_push(spec(url, serve=INLINE), "docs", "1", None, registry)
+    store = _fetch(registry, res, tmp_path, monkeypatch)
+    assert (store / "sites/docs.test/index.html").read_text() == "a"          # output_dir from spec.serve
+    assert "X-From" not in (store / "edge/docs/server.conf").read_text()      # repo file ignored, not merged
+
+
+def test_without_spec_serve_the_repo_file_is_the_fallback(tmp_path, registry, monkeypatch):
+    url = git_repo(tmp_path, {"edge-serve.yml": STATIC, "web/docs/index.html": "fallback", "web/docs/404.html": "n"})
+    res = fastbuild.build_and_push(spec(url), "docs", "1", None, registry)
+    store = _fetch(registry, res, tmp_path, monkeypatch)
+    assert (store / "sites/docs.test/index.html").read_text() == "fallback"
+
+
+def test_no_serve_config_anywhere_is_an_error(tmp_path, registry):
+    url = git_repo(tmp_path, {"index.html": "x"})
+    with pytest.raises(schema.ConfigError, match="spec.serve"):
+        fastbuild.build_and_push(spec(url), "docs", "1", None, registry)
+
+
+def test_inline_config_with_commands_uses_the_job(tmp_path, registry):
+    url = git_repo(tmp_path, {"index.html": "x"})
+    with pytest.raises(fastbuild.NotEligible):
+        fastbuild.build_and_push(spec(url, serve={"build": {"engine": "custom", "command": "make"}}),
+                                 "docs", "1", None, registry)

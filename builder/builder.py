@@ -116,9 +116,25 @@ def workerd_date(binary: str) -> str | None:
 
 # ----------------------------------------------------------------------------- static
 
-def build_static(a, proj: Path, repo: Path, cfg_path: Path, env: dict, rootfs: Path,
+def find_serve_file(proj: Path) -> Path | None:
+    for name in ("edge-serve.yml", "edge-serve.yaml"):
+        if (proj / name).is_file():
+            return proj / name
+    return None
+
+
+def load_serve(inline: dict | None, proj: Path) -> tuple[dict, str]:
+    """The serve config: `spec.serve` on the EdgeSite is the default source; the repo's edge-serve.yml is the fallback."""
+    if inline is not None:
+        return schema.parse_edge_serve_obj(inline, "spec.serve"), "spec.serve (EdgeSite)"
+    f = find_serve_file(proj)
+    if f is None:
+        raise schema.ConfigError("no serve config: set spec.serve on the EdgeSite or add edge-serve.yml to the repo")
+    return schema.parse_edge_serve(f.read_text()), f"{f.name} (repo)"
+
+
+def build_static(a, proj: Path, repo: Path, cfg: dict, env: dict, rootfs: Path,
                  allow_commands: bool = True) -> dict:
-    cfg = schema.parse_edge_serve(cfg_path.read_text())
     b = cfg["build"]
     if not allow_commands and (b["install"] or b["command"]):
         raise schema.ConfigError("this build runs commands and cannot use the no-command fast path")
@@ -228,18 +244,18 @@ def validate_worker(name, norm, secret_keys, date, wdir: Path, work: Path):
 
 # ----------------------------------------------------------------------------- main
 
-def detect_type(proj: Path, requested: str) -> str:
-    has_static = (proj / "edge-serve.yml").is_file() or (proj / "edge-serve.yaml").is_file()
+def detect_type(proj: Path, requested: str, inline_serve: bool = False) -> str:
+    has_static = inline_serve or find_serve_file(proj) is not None
     has_worker = any((proj / f).is_file() for f in schema.WRANGLER_FILES)
     if requested != "auto":
         return requested
     if has_static and has_worker:
-        raise schema.ConfigError("both edge-serve.yml and a wrangler config exist; set spec.type explicitly")
+        raise schema.ConfigError("both a serve config and a wrangler config exist; set spec.type explicitly")
     if has_static:
         return "static"
     if has_worker:
         return "worker"
-    raise schema.ConfigError("neither edge-serve.yml nor a wrangler config found in the project directory")
+    raise schema.ConfigError("no serve config (spec.serve or edge-serve.yml) and no wrangler config found")
 
 
 def make_rootfs(out: Path, name: str) -> tuple[Path, Path]:
@@ -268,15 +284,15 @@ def cmd_build(a) -> dict:
     if not proj.is_dir() or not contained(proj, repo):
         raise schema.ConfigError(f"path '{a.path}' does not exist in the repository")
     env = clean_env(work)
-    kind = detect_type(proj, a.type)
+    inline = json.loads(a.serve_config) if a.serve_config else None
+    kind = detect_type(proj, a.type, inline is not None)
 
     ctx, rootfs = make_rootfs(out, a.name)
 
     if kind == "static":
-        cfg_path = proj / "edge-serve.yml" if (proj / "edge-serve.yml").is_file() else proj / "edge-serve.yaml"
-        if not cfg_path.is_file():
-            raise schema.ConfigError("edge-serve.yml not found in the project directory")
-        info = build_static(a, proj, repo, cfg_path, env, rootfs)
+        cfg, source = load_serve(inline, proj)
+        log(f"serve config: {source}")
+        info = build_static(a, proj, repo, cfg, env, rootfs)
     else:
         info = build_worker(a, proj, repo, env, rootfs, work)
 
@@ -298,6 +314,8 @@ def main():
     b.add_argument("--type", default="auto", choices=["auto", "static", "worker"])
     b.add_argument("--env", default="")
     b.add_argument("--secret-keys", default="")
+    b.add_argument("--serve-config", default=os.environ.get("EDGE_SERVE_CONFIG", ""),
+                   help="JSON of spec.serve (default source of the serve config); empty = use the repo's edge-serve.yml")
     b.add_argument("--out", default="/out")
     b.add_argument("--work", default="/work")
     b.add_argument("--termination-file", default="/dev/termination-log")

@@ -128,3 +128,28 @@ def test_rollout_waits_only_for_ready_pods():
     assert not controller.rollout_applied([ok, None], "v2")     # a ready pod that cannot be reached
     assert not controller.rollout_applied([], "v2")             # nothing is serving yet
     assert controller.rollout_applied([ok], "v2")               # NotReady pods are not in the list at all
+
+
+def test_serve_config_reaches_the_build_job_and_the_hash():
+    serve = {"build": {"engine": "hugo"}, "serving": {"clean_urls": False}}
+    site = {**SITE, "spec": {**SITE["spec"], "serve": serve}}
+    env = {e["name"]: e["value"] for e in jobs.build_job(site, 1, [], CFG)["spec"]["template"]["spec"]
+           ["initContainers"][0]["env"]}
+    import json
+    assert json.loads(env["EDGE_SERVE_CONFIG"]) == serve
+    assert "EDGE_SERVE_CONFIG" not in {e["name"] for e in jobs.build_job(SITE, 1, [], CFG)["spec"]["template"]["spec"]
+                                       ["initContainers"][0]["env"]}
+    assert jobs.site_hash(SITE["spec"], []) != jobs.site_hash(site["spec"], [])
+    assert jobs.site_hash(site["spec"], []) != jobs.site_hash({**site["spec"], "serve": {"build": {"engine": "node"}}}, [])
+
+
+def test_invalid_inline_serve_config_marks_the_site_invalid(monkeypatch):
+    import controller
+    monkeypatch.setattr(controller, "ALLOWLIST", [__import__("re").compile("github.com/vmd1/")])
+    site = {**SITE, "metadata": {**SITE["metadata"], "creationTimestamp": "2026-01-01T00:00:00Z"}}
+    ok = {**site, "spec": {**site["spec"], "serve": {"build": {"engine": "static"}}}}
+    bad = {**site, "spec": {**site["spec"], "serve": {"build": {"engine": "nope"}}}}
+    worker = {**site, "spec": {**site["spec"], "type": "worker", "serve": {"build": {"engine": "static"}}}}
+    assert controller.validate_site(ok, [ok]) is None
+    assert "build.engine" in controller.validate_site(bad, [bad])
+    assert "static sites" in controller.validate_site(worker, [worker])

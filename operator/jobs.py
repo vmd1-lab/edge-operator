@@ -45,7 +45,7 @@ def sha8(*parts) -> str:
 
 def site_hash(spec: dict, secret_keys: list[str], rebuild_token: str = "") -> str:
     """Identity of everything (other than the repo head) that affects a site build."""
-    keys = ("domain", "aliases", "repo", "branch", "path", "type", "env", "repoSecretRef", "secretRef")
+    keys = ("domain", "aliases", "repo", "branch", "path", "type", "env", "repoSecretRef", "secretRef", "serve")
     return sha8({k: spec.get(k) for k in keys}, sorted(secret_keys), rebuild_token)
 
 
@@ -77,6 +77,8 @@ def build_job(site: dict, seq: int, secret_keys: list[str], cfg: dict) -> dict:
             "--type", spec.get("type") or "auto", "--env", spec.get("env") or "",
             "--secret-keys", ",".join(sorted(secret_keys)), "--out", "/out", "--work", "/work"]
     env = []
+    if spec.get("serve") is not None:  # default source of the serve config (the repo's edge-serve.yml is the fallback)
+        env.append({"name": "EDGE_SERVE_CONFIG", "value": json.dumps(spec["serve"], sort_keys=True)})
     if spec.get("repoSecretRef"):
         env.append({"name": "GIT_TOKEN", "valueFrom": {"secretKeyRef": {"name": spec["repoSecretRef"], "key": "token"}}})
     job = {

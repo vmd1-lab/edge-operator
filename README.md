@@ -30,15 +30,20 @@ spec:
   path: ""                 # optional: directory holding edge-serve.yml / wrangler config
   schedule: "0 3 * * *"    # optional: rebuild daily (UTC)
   type: auto               # auto | static | worker
+  serve:                   # static sites: the serve config (the default source, see below)
+    build: {engine: static, output_dir: public}
+    serving: {error_pages: {404: /404.html}}
   # secretRef: my-worker-secrets   (Worker secrets)   env: production   (wrangler [env.x])
   # repoSecretRef: git-token       (private repos, key "token")
 ```
 
 Force a rebuild: `kubectl -n vmd1-web annotate edgesite docs edge.vmd1.dev/rebuild=$(date +%s) --overwrite`.
 
-## edge-serve.yml (static sites)
+## Serve config: `spec.serve` or `edge-serve.yml` (static sites)
 
-Lives at the repo root (or in `spec.path`). **To serve a subfolder, point `output_dir` at it**;
+**`spec.serve` on the EdgeSite is the default source** (same schema as the file, stored in the cluster, so a site needs
+no file in its repo). If `spec.serve` is absent the builder falls back to `edge-serve.yml` in the repo (root, or
+`spec.path`); when both exist `spec.serve` wins and they are not merged. **To serve a subfolder, point `output_dir` at it**;
 `working_dir` (monorepos) is where install/build commands run, and `output_dir` is relative to it.
 
 ```yaml
