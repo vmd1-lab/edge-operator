@@ -44,6 +44,8 @@ CFG = {
     "runtime_image": os.environ.get("RUNTIME_IMAGE", "ghcr.io/vmd1/edge-runtime:latest"),
     "kaniko_image": os.environ.get("KANIKO_IMAGE", "gcr.io/kaniko-project/executor:v1.23.2"),
     "curl_image": os.environ.get("CURL_IMAGE", "curlimages/curl:8.10.1"),
+    # Domains that have an oauth2-proxy-<domain-slug> middleware (Authelia login) usable by `spec.auth`.
+    "auth_domains": tuple(d for d in os.environ.get("EDGE_AUTH_DOMAINS", ",".join(jobs.DEFAULT_AUTH_DOMAINS)).split(",") if d),
     # One registry for everything: Kaniko and the fast path push to it, the edge agents pull from it (token auth).
     "registry_host": os.environ.get("REGISTRY_HOST", "registry.example.com"),
     "registry_url": os.environ.get("REGISTRY_URL", "https://registry.example.com"),
@@ -132,6 +134,9 @@ def validate_site(site: dict, all_sites: list[dict]) -> str | None:
             return f"hostname(s) {sorted(clash)} already claimed by EdgeSite {other['metadata']['name']}"
     if spec.get("schedule") and not croniter.is_valid(spec["schedule"]):
         return f"invalid schedule {spec['schedule']!r}"
+    err = jobs.auth_error(spec, CFG["auth_domains"])
+    if err:
+        return err
     if spec.get("serve") is not None:
         if spec.get("type") == "worker":
             return "spec.serve is for static sites; remove it or set type: static"
@@ -427,8 +432,20 @@ def mark_sites(entries: list[dict], **fields):
 def reconcile_routing(served: list[dict], sites: list[dict]):
     """IngressRoute + Worker cron CronJobs for what is actually being served."""
     custom, _, batch, _ = apis()
-    if served:
-        body = jobs.ingress_route(served)
+    live = {s["metadata"]["name"]: s for s in sites}
+    # Routing always uses the current `auth` of the live EdgeSite (changing it does not republish the manifest).
+    # A site whose auth block is invalid is dropped from routing: fail closed, never keep serving it ungated.
+    routed = []
+    for e in served:
+        site = live.get(e["name"])
+        if site is None:
+            continue
+        auth = site["spec"].get("auth")
+        if auth is not None and jobs.auth_error(site["spec"], CFG["auth_domains"]):
+            continue
+        routed.append({**e, "auth": auth} if auth is not None else {k: v for k, v in e.items() if k != "auth"})
+    if routed:
+        body = jobs.ingress_route(routed, CFG["auth_domains"])
         if ignore_404(custom.get_namespaced_custom_object, "traefik.io", "v1alpha1", NS, "ingressroutes",
                       "edge-sites") is None:
             custom.create_namespaced_custom_object("traefik.io", "v1alpha1", NS, "ingressroutes", body)

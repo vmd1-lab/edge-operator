@@ -185,8 +185,129 @@ def test_ingressroute_is_updated_with_a_merge_patch(monkeypatch):
     monkeypatch.setattr(controller, "apis", lambda: (Custom(), None, Batch(), None))
     served = [{"name": "a", "domain": "a.vmd1.dev", "aliases": [], "type": "static"},
               {"name": "b", "domain": "b.vmd1.dev", "aliases": [], "type": "static"}]
-    controller.reconcile_routing(served, [])
+    live = [{"metadata": {"name": n}, "spec": {"domain": f"{n}.vmd1.dev", "aliases": []}} for n in ("a", "b")]
+    controller.reconcile_routing(served, live)
     path, method, ctype, body = calls[0]
     assert path == "/apis/traefik.io/v1alpha1/namespaces/vmd1-web/ingressroutes/edge-sites"
     assert method == "PATCH" and ctype == "application/merge-patch+json"
     assert [r["match"] for r in body["spec"]["routes"]] == ["Host(`a.vmd1.dev`)", "Host(`b.vmd1.dev`)"]
+
+
+# ------------------------------------------------------------------ spec.auth (Authelia login)
+
+def _site(name, domain, **kw):
+    return {"name": name, "domain": domain, "aliases": kw.pop("aliases", []), "type": kw.pop("type", "static"), **kw}
+
+
+def _mw(route):
+    return [m["name"] for m in route["middlewares"]]
+
+
+def test_no_auth_means_public_routes_unchanged():
+    r = jobs.ingress_route([_site("a", "a.vmd1.dev")])["spec"]["routes"]
+    assert len(r) == 1 and "oauth2-proxy-vmd1-dev" not in _mw(r[0]) and "priority" not in r[0]
+
+
+def test_whole_site_auth_gates_every_path_and_never_caches():
+    for auth in ({}, {"paths": ["/"]}, {"paths": ["/x", "/"]}):
+        routes = jobs.ingress_route([_site("a", "a.vmd1.dev", aliases=["b.vmd1.dev"], auth=auth)])["spec"]["routes"]
+        assert len(routes) == 1, auth
+        r = routes[0]
+        assert r["match"] == "Host(`a.vmd1.dev`) || Host(`b.vmd1.dev`)"
+        mw = _mw(r)
+        assert mw.index("oauth2-proxy-vmd1-dev") < mw.index("edge-retry")        # login before the backend
+        assert "edge-no-store" in mw and "static-cache-headers" not in mw          # no cacheable public headers
+        assert next(m for m in r["middlewares"] if m["name"] == "oauth2-proxy-vmd1-dev")["namespace"] == "oauth2-proxy"
+
+
+def test_path_auth_adds_high_priority_rules_and_leaves_the_rest_public():
+    routes = jobs.ingress_route([_site("a", "vmd1.dev", aliases=["www.vmd1.dev"],
+                                       auth={"paths": ["/white-hat/", "/admin"]})])["spec"]["routes"]
+    public, *gated = routes
+    assert "oauth2-proxy-vmd1-dev" not in _mw(public) and "priority" not in public
+    assert [g["match"] for g in gated] == [
+        "(Host(`vmd1.dev`) || Host(`www.vmd1.dev`)) && (Path(`/admin`) || PathPrefix(`/admin/`))",
+        "(Host(`vmd1.dev`) || Host(`www.vmd1.dev`)) && (Path(`/white-hat`) || PathPrefix(`/white-hat/`))"]
+    assert all(g["priority"] == 10000 and "oauth2-proxy-vmd1-dev" in _mw(g) and "edge-no-store" in _mw(g) for g in gated)
+
+
+def test_each_domain_uses_its_own_login_proxy():
+    r = jobs.ingress_route([_site("k", "app.example.net", auth={})])["spec"]["routes"][0]
+    assert "oauth2-proxy-example-net" in _mw(r)
+    assert jobs.auth_middleware_name("example.edu") == "oauth2-proxy-example-edu"
+
+
+@pytest.mark.parametrize("spec,msg", [
+    ({"domain": "example.com", "auth": {}}, "no Authelia login"),
+    ({"domain": "a.vmd1.dev", "aliases": ["x.example.com"], "auth": {}}, "no Authelia login"),
+    ({"domain": "a.vmd1.dev", "aliases": ["b.example.net"], "auth": {}}, "same login domain"),
+    ({"domain": "a.vmd1.dev", "auth": {"paths": ["admin"]}}, "not a valid absolute path"),
+    ({"domain": "a.vmd1.dev", "auth": {"paths": ["/a/../b"]}}, "not a valid absolute path"),
+    ({"domain": "a.vmd1.dev", "auth": {"paths": ["/x y"]}}, "not a valid absolute path"),
+    ({"domain": "a.vmd1.dev", "auth": "yes"}, "must be an object"),
+])
+def test_invalid_auth_is_rejected(spec, msg):
+    assert msg in jobs.auth_error(spec)
+
+
+def test_valid_auth_and_absent_auth_have_no_error():
+    assert jobs.auth_error({"domain": "a.vmd1.dev"}) is None
+    assert jobs.auth_error({"domain": "vmd1.dev", "auth": {"paths": ["/white-hat"]}}) is None
+    assert jobs.auth_error({"domain": "a.vmd1.dev", "auth": {}}) is None
+
+
+def test_a_site_with_invalid_auth_is_never_routed_ungated():
+    routes = jobs.ingress_route([_site("bad", "bad.example.com", auth={}), _site("ok", "ok.vmd1.dev")])["spec"]["routes"]
+    assert [r["match"] for r in routes] == ["Host(`ok.vmd1.dev`)"]
+
+
+def test_operator_marks_invalid_auth_sites_invalid(monkeypatch):
+    import re
+    import controller
+    monkeypatch.setattr(controller, "ALLOWLIST", [re.compile("github.com/vmd1/")])
+    site = {**SITE, "metadata": {**SITE["metadata"], "creationTimestamp": "2026-01-01T00:00:00Z"},
+            "spec": {**SITE["spec"], "domain": "docs.example.com", "aliases": [], "auth": {}}}
+    assert "no Authelia login" in controller.validate_site(site, [site])
+    site["spec"]["domain"] = "docs.vmd1.dev"
+    assert controller.validate_site(site, [site]) is None
+
+
+def test_routing_uses_the_live_auth_and_fails_closed(monkeypatch):
+    """auth edits take effect without a republish; an invalid auth block takes the site off the air."""
+    import controller
+
+    patched, deleted = [], []
+
+    class ApiClient:
+        def call_api(self, path, method, header_params=None, body=None, **kw):
+            patched.append(body)
+
+    class Custom:
+        api_client = ApiClient()
+
+        def get_namespaced_custom_object(self, *a):
+            return {"metadata": {"name": "edge-sites"}}
+
+        def delete_namespaced_custom_object(self, *a, **kw):
+            deleted.append(a)
+
+    class Batch:
+        def list_namespaced_cron_job(self, *a, **kw):
+            return type("L", (), {"items": []})()
+
+    monkeypatch.setattr(controller, "apis", lambda: (Custom(), None, Batch(), None))
+    served = [{"name": "s", "domain": "s.vmd1.dev", "aliases": [], "type": "static"}]
+
+    def live(auth):
+        spec = {"domain": "s.vmd1.dev", "aliases": []}
+        if auth is not None:
+            spec["auth"] = auth
+        return [{"metadata": {"name": "s"}, "spec": spec}]
+
+    controller.reconcile_routing(served, live(None))
+    assert "oauth2-proxy-vmd1-dev" not in str(patched[-1])
+    controller.reconcile_routing(served, live({}))                 # auth added later: gated without a new manifest
+    assert "oauth2-proxy-vmd1-dev" in str(patched[-1])
+    n = len(patched)
+    controller.reconcile_routing(served, live({"paths": ["bad"]}))  # invalid: nothing routed, route removed
+    assert len(patched) == n and deleted

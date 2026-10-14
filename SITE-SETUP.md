@@ -168,11 +168,16 @@ spec:
   # type: static             # only if the repo contains both an edge-serve.yml and a wrangler config
   # schedule: "0 3 * * *"    # optional: rebuild on this cron (UTC), e.g. for sites that pull remote data at build time
   # env: production          # workers only: which [env.<name>] to use
+  # auth: {}                # require an Authelia login for the WHOLE site (see below); or auth: {paths: ["/admin"]} for parts
   # secretRef: docs-secrets  # workers only: name of the Secret holding the Worker's secrets
   # repoSecretRef: docs-git  # only for private repos: Secret with a read-only GitHub token under the key "token"
 ```
 
 How to fill it in:
+- **`auth`** (only if the owner asked for a login wall): `auth: {}` gates the whole site, `auth: {paths: ["/admin", "/private"]}`
+  gates just those path prefixes. The login is Authelia (access needs the lldap group `Domain: <domain>`), and protected
+  responses are never cacheable. It only works for hostnames under `vmd1.dev`, `example.net`, `example.edu` or `example.org`
+  (all hostnames of the site on the same one); otherwise the site is marked `Invalid` and is not routed at all.
 - **Quote numeric map keys** in the manifest (`"404": /404.html`, not `404: /404.html`): Flux's kustomize cannot
   convert integer-keyed maps and the whole `applications` layer stops reconciling. (In a repo `edge-serve.yml` unquoted keys are fine.)
 - **`serve`**: static sites: the config from section 2, as YAML under `spec.serve`. Omit it only when you committed an

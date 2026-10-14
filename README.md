@@ -30,6 +30,7 @@ spec:
   path: ""                 # optional: directory holding edge-serve.yml / wrangler config
   schedule: "0 3 * * *"    # optional: rebuild daily (UTC)
   type: auto               # auto | static | worker
+  auth: {}                 # optional Authelia login: {} = whole site, {paths: ["/admin"]} = only those prefixes
   serve:                   # static sites: the serve config (the default source, see below)
     build: {engine: static, output_dir: public}
     serving: {error_pages: {"404": /404.html}}   # quote numeric keys in EdgeSite manifests

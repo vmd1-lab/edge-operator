@@ -127,16 +127,83 @@ def manifest(entries: list[dict], cfg: dict) -> dict:
     return {"version": version, "registry": cfg["registry_url"], "sites": sites}
 
 
-def ingress_route(sites: list[dict]) -> dict:
-    """One IngressRoute for every served site; workers skip the static cache-header middleware."""
+DEFAULT_AUTH_DOMAINS = ("vmd1.dev", "example.net", "example.edu", "example.org")  # domains with an oauth2-proxy + Authelia client
+PROTECTED_PRIORITY = 10000
+AUTH_PATH = re.compile(r"^/[A-Za-z0-9._~/-]*$")
+
+
+def match_auth_domain(host: str, domains=DEFAULT_AUTH_DOMAINS) -> str | None:
+    """The domain (with an oauth2-proxy) that `host` belongs to: the longest d with host == d or *.d."""
+    hits = [d for d in domains if host == d or host.endswith("." + d)]
+    return max(hits, key=len) if hits else None
+
+
+def auth_middleware_name(domain: str) -> str:
+    return "oauth2-proxy-" + domain.replace(".", "-")
+
+
+def auth_paths(auth: dict) -> list[str]:
+    """Normalised protected prefixes without trailing slash. Absent/empty `paths` (or "/") means the whole site."""
+    norm = sorted({(p.rstrip("/") or "/") for p in (auth.get("paths") or ["/"])})
+    return ["/"] if "/" in norm else norm
+
+
+def auth_error(spec: dict, domains=DEFAULT_AUTH_DOMAINS) -> str | None:
+    """Why spec.auth cannot be honoured (None = fine or absent). A site with an invalid auth block must not be routed."""
+    auth = spec.get("auth")
+    if auth is None:
+        return None
+    if not isinstance(auth, dict):
+        return "spec.auth must be an object"
+    paths = auth.get("paths") or []
+    if not isinstance(paths, list) or len(paths) > 20:
+        return "spec.auth.paths must be a list of at most 20 path prefixes"
+    for p in paths:
+        if not isinstance(p, str) or not AUTH_PATH.match(p) or ".." in p.split("/"):
+            return f"spec.auth.paths: {p!r} is not a valid absolute path prefix"
+    hosts = [spec["domain"], *(spec.get("aliases") or [])]
+    found = {h: match_auth_domain(h, domains) for h in hosts}
+    missing = sorted(h for h, d in found.items() if d is None)
+    if missing:
+        return (f"spec.auth: no Authelia login is set up for {', '.join(missing)} "
+                f"(supported domains: {', '.join(domains)})")
+    if len(set(found.values())) > 1:
+        return "spec.auth: all hostnames of an EdgeSite must belong to the same login domain"
+    return None
+
+
+def ingress_route(sites: list[dict], auth_domains=DEFAULT_AUTH_DOMAINS) -> dict:
+    """One IngressRoute for every served site; workers skip the static cache-header middleware.
+
+    Sites with `auth` are gated by the domain's oauth2-proxy (Authelia) middleware: the whole site, or only the given
+    path prefixes via extra rules with a very high explicit priority. Protected responses are never cacheable. A site
+    whose auth block is invalid is not routed at all (fail closed, never served ungated)."""
+    backend = [{"name": "edge-sites", "port": 80, "serversTransport": "edge-transport", "nativeLB": True}]
     routes = []
     for s in sorted(sites, key=lambda x: x["name"]):
         hosts = " || ".join(f"Host(`{h}`)" for h in [s["domain"], *s.get("aliases", [])])
-        mw = [{"name": "edge-retry"}, {"name": "compress", "namespace": "traefik"}]
+        public_mw = [{"name": "edge-retry"}, {"name": "compress", "namespace": "traefik"}]
         if s.get("type") != "worker":
-            mw.append({"name": "static-cache-headers"})
-        routes.append({"match": hosts, "kind": "Rule", "middlewares": mw, "services": [{
-            "name": "edge-sites", "port": 80, "serversTransport": "edge-transport", "nativeLB": True}]})
+            public_mw.append({"name": "static-cache-headers"})
+        auth = s.get("auth")
+        if auth is None:
+            routes.append({"match": hosts, "kind": "Rule", "middlewares": public_mw, "services": backend})
+            continue
+        if auth_error(s, auth_domains) is not None:
+            continue
+        domain = match_auth_domain(s["domain"], auth_domains)
+        gated_mw = [{"name": "rate-limit", "namespace": "traefik"},
+                    {"name": auth_middleware_name(domain), "namespace": "oauth2-proxy"},  # authenticate first
+                    {"name": "edge-no-store"}, {"name": "edge-retry"}, {"name": "compress", "namespace": "traefik"},
+                    {"name": "security-headers", "namespace": "traefik"}]
+        paths = auth_paths(auth)
+        if paths == ["/"]:
+            routes.append({"match": hosts, "kind": "Rule", "middlewares": gated_mw, "services": backend})
+            continue
+        routes.append({"match": hosts, "kind": "Rule", "middlewares": public_mw, "services": backend})
+        for p in paths:
+            routes.append({"match": f"({hosts}) && (Path(`{p}`) || PathPrefix(`{p}/`))", "kind": "Rule",
+                           "priority": PROTECTED_PRIORITY, "middlewares": gated_mw, "services": backend})
     return {"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
             "metadata": {"name": "edge-sites", "namespace": NAMESPACE, "labels": {LABEL_MANAGED: MANAGER}},
             "spec": {"entryPoints": ["websecure"], "routes": routes}}
