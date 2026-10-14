@@ -72,3 +72,21 @@ def test_cron_job():
     assert cj["spec"]["schedule"] == "*/5 * * * *"
     assert cj["spec"]["jobTemplate"]["spec"]["template"]["spec"]["nodeSelector"]["topology.kubernetes.io/zone"] == "uk-home"
     assert "cron=%2A%2F5%20%2A%20%2A%20%2A%20%2A" in cj["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["command"][2]
+
+
+def test_patch_daemonset_uses_typed_client_defaults(monkeypatch):
+    """The typed client rejects `_content_type`; a dict body is sent as a strategic merge patch."""
+    import controller
+
+    calls = []
+
+    class Apps:
+        def patch_namespaced_daemon_set(self, name, ns, body):  # no **kwargs: unknown kwargs must fail
+            calls.append((name, ns, body))
+
+    monkeypatch.setattr(controller, "apis", lambda: (None, None, None, Apps()))
+    controller.patch_daemonset(None, "abc")
+    name, ns, body = calls[0]
+    assert (name, ns) == ("edge-sites", "vmd1-web")
+    assert body["spec"]["template"]["metadata"]["annotations"]["edge.vmd1.dev/secrets-hash"] == "abc"
+    assert body["spec"]["template"]["spec"]["containers"] == [{"name": "edge"}]

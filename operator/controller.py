@@ -338,7 +338,7 @@ def patch_daemonset(image: str | None, secrets_hash: str):
         container["image"] = image
     body = {"spec": {"template": {"metadata": {"annotations": {ANN_SECRETS_HASH: secrets_hash}},
                                   "spec": {"containers": [container]}}}}
-    apps.patch_namespaced_daemon_set(DS_NAME, NS, body, _content_type="application/strategic-merge-patch+json")
+    apps.patch_namespaced_daemon_set(DS_NAME, NS, body)  # dict body -> strategic merge patch
 
 
 def daemonset():
