@@ -14,6 +14,8 @@ CRD-driven, stateless edge serving. Declare an `EdgeSite`; the in-cluster `edge-
 | [runtime/](runtime) | Edge runtime image: nginx (tuned) + workerd + `edge_agent.py` (PID 1: sync, validate, swap, reload). Build context is `edge-services/`. |
 | [tests/](tests) | Unit tests (`python -m pytest edge-services/tests`). |
 
+> **Setting up a site?** See [SITE-SETUP.md](SITE-SETUP.md): the exact file formats and a checklist written so another agent can do it.
+
 ## EdgeSite
 
 ```yaml
