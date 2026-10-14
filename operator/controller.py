@@ -368,12 +368,13 @@ def daemonset():
 
 
 def agent_statuses() -> list[dict | None]:
-    """/status of every edge pod (None when unreachable)."""
+    """/status of every *Ready* edge pod (None when unreachable). Pods that are not Ready receive no traffic (a
+    down node, a pod still starting), so they must not hold up a rollout."""
     _, core, *_ = apis()
     out = []
     for pod in core.list_namespaced_pod(NS, label_selector="app=edge-sites").items:
-        if pod.status.phase != "Running" or not pod.status.pod_ip:
-            out.append(None)
+        ready = any(c.type == "Ready" and c.status == "True" for c in (pod.status.conditions or []))
+        if pod.status.phase != "Running" or not pod.status.pod_ip or not ready:
             continue
         try:
             with urllib.request.urlopen(f"http://{pod.status.pod_ip}:{AGENT_PORT}/status", timeout=3) as r:
@@ -381,6 +382,11 @@ def agent_statuses() -> list[dict | None]:
         except (OSError, ValueError):
             out.append(None)
     return out
+
+
+def rollout_applied(statuses: list[dict | None], version: str) -> bool:
+    """True when at least one pod is serving and every Ready pod reports `version`."""
+    return bool(statuses) and all(s is not None and s["version"] == version for s in statuses)
 
 
 def publish_manifest(man: dict):
@@ -474,10 +480,9 @@ def manifest_tick():
 
     if state.get("rolling"):
         statuses = agent_statuses()
-        desired_pods = daemonset().status.desired_number_scheduled or 0
         ok = [s for s in statuses if s and s["version"] == state["rolling"]]
         flight = json.loads(state.get("rollingEntries", "[]"))
-        if desired_pods and len(ok) >= desired_pods:
+        if rollout_applied(statuses, state["rolling"]):
             state.update(servedHash=state["rolling"], served=state["rollingEntries"], rolling="")
             write_state(state)
             served = flight
@@ -491,7 +496,7 @@ def manifest_tick():
                 mark_sites(flight, phase="Syncing", message=("edge pod error: " + "; ".join(errs))[:500])
             elif (now() - parse_iso(state["rollingSince"])).total_seconds() > 900:
                 mark_sites(flight, phase="Syncing",
-                           message=f"{len(ok)}/{desired_pods} edge pods have applied the update")
+                           message=f"{len(ok)}/{len(statuses)} ready edge pods have applied the update")
 
     reconcile_routing(served, sites)
 

@@ -116,3 +116,15 @@ def test_set_status_sends_a_json_merge_patch_to_the_status_subresource(monkeypat
     assert path == "/apis/edge.vmd1.dev/v1alpha1/namespaces/vmd1-web/edgesites/gossip/status"
     assert method == "PATCH" and headers["Content-Type"] == "application/merge-patch+json"
     assert body == {"status": {"phase": "Building", "message": "x"}}
+
+
+def test_rollout_waits_only_for_ready_pods():
+    import controller
+
+    ok = {"version": "v2"}
+    old = {"version": "v1"}
+    assert controller.rollout_applied([ok, ok], "v2")
+    assert not controller.rollout_applied([ok, old], "v2")      # a ready pod still on the old version
+    assert not controller.rollout_applied([ok, None], "v2")     # a ready pod that cannot be reached
+    assert not controller.rollout_applied([], "v2")             # nothing is serving yet
+    assert controller.rollout_applied([ok], "v2")               # NotReady pods are not in the list at all
