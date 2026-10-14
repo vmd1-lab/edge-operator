@@ -26,6 +26,7 @@ from kubernetes.client.rest import ApiException
 import fastbuild
 import jobs
 import schema
+from registry_client import RegistryClient
 
 NS = jobs.NAMESPACE
 GROUP, VERSION, PLURAL = "edge.vmd1.dev", "v1alpha1", "edgesites"
@@ -43,8 +44,9 @@ CFG = {
     "runtime_image": os.environ.get("RUNTIME_IMAGE", "ghcr.io/vmd1/edge-runtime:latest"),
     "kaniko_image": os.environ.get("KANIKO_IMAGE", "gcr.io/kaniko-project/executor:v1.23.2"),
     "curl_image": os.environ.get("CURL_IMAGE", "curlimages/curl:8.10.1"),
-    "registry_internal": os.environ.get("REGISTRY_INTERNAL", "registry.registry.svc.cluster.local:5000"),
-    "registry_public": os.environ.get("REGISTRY_PUBLIC", "registry.example.com"),
+    # One registry for everything: Kaniko and the fast path push to it, the edge agents pull from it (token auth).
+    "registry_host": os.environ.get("REGISTRY_HOST", "registry.example.com"),
+    "registry_url": os.environ.get("REGISTRY_URL", "https://registry.example.com"),
 }
 MAX_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "1"))
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "300"))
@@ -219,7 +221,7 @@ def site_tick(site: dict, all_sites: list[dict]):
         built, digest = pod_messages(st["buildJob"])
         if state == "succeeded" and digest and "error" not in built:
             set_status(name, buildJob=None, phase="Built", message="", imageRef=
-                       f"{CFG['registry_internal']}/edge/site-{name}@{digest}", builtHash=st["buildHash"],
+                       f"{CFG['registry_host']}/edge/site-{name}@{digest}", builtHash=st["buildHash"],
                        lastBuildSha=built.get("sha"), lastBuildTime=iso(), type=built.get("type"),
                        crons=built.get("crons", []), failedHash=None, observedGeneration=site["metadata"]["generation"])
         else:
@@ -267,6 +269,17 @@ def site_tick(site: dict, all_sites: list[dict]):
                message=reason)
 
 
+_registry = None
+
+
+def registry_client() -> RegistryClient:
+    global _registry
+    if _registry is None:
+        _registry = RegistryClient(CFG["registry_url"], os.environ.get("REGISTRY_USERNAME"),
+                                   os.environ.get("REGISTRY_PASSWORD"))
+    return _registry
+
+
 def try_fast_build(site: dict, seq: int, desired: str, reason: str) -> bool:
     """Plain static sites (no install/command) are built in-process. False = use the build Job."""
     name = site["metadata"]["name"]
@@ -281,7 +294,7 @@ def try_fast_build(site: dict, seq: int, desired: str, reason: str) -> bool:
     with FAST_LOCK:  # one at a time keeps memory and disk use flat
         set_status(name, phase="Building", message=f"fast path: {reason}")
         try:
-            res = fastbuild.build_and_push(spec, name, tag, token, CFG["registry_internal"])
+            res = fastbuild.build_and_push(spec, name, tag, token, registry_client())
         except fastbuild.NotEligible:
             return False
         except (schema.ConfigError, subprocess.SubprocessError, OSError) as exc:
@@ -289,7 +302,7 @@ def try_fast_build(site: dict, seq: int, desired: str, reason: str) -> bool:
                        buildSeq=seq)
             return True
         set_status(name, buildJob=None, buildSeq=seq, phase="Built", message="",
-                   imageRef=f"{CFG['registry_internal']}/edge/site-{name}@{res['digest']}", builtHash=desired,
+                   imageRef=f"{CFG['registry_host']}/edge/site-{name}@{res['digest']}", builtHash=desired,
                    lastBuildSha=res["sha"], lastBuildTime=iso(), type="static", crons=[], failedHash=None,
                    observedGeneration=site["metadata"]["generation"])
         log.info("site %s: fast-path build %s (%s)", name, res["sha"][:8], reason)

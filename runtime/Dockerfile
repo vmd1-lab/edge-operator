@@ -13,6 +13,6 @@ RUN apt-get update \
 COPY --from=workerd /usr/local/bin/workerd /usr/local/bin/workerd
 COPY runtime/nginx.conf /etc/nginx/nginx.conf
 COPY runtime/edge_agent.py /app/edge_agent.py
-COPY builder/bundle.py builder/render.py /app/
+COPY builder/bundle.py builder/render.py builder/registry_client.py /app/
 EXPOSE 80 9100
 ENTRYPOINT ["python3", "-u", "/app/edge_agent.py"]

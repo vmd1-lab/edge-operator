@@ -11,6 +11,7 @@ LABEL_SITE = "edge.vmd1.dev/site"
 LABEL_KIND = "edge.vmd1.dev/kind"
 MANAGER = "edge-operator"
 NAMESPACE = "vmd1-web"
+REGISTRY_SECRET = "edge-registry-creds"  # keys: username, password, config.json (docker auth for Kaniko)
 INGRESS_TAINT_KEY = "node-role"
 
 
@@ -57,10 +58,9 @@ def _labels(site_name: str, kind: str) -> dict:
     return {LABEL_MANAGED: MANAGER, LABEL_SITE: site_name, LABEL_KIND: kind}
 
 
-def kaniko_args(dest_ref: str, registry_host: str, context: str, dockerfile: str = "Dockerfile") -> list[str]:
+def kaniko_args(dest_ref: str, context: str, dockerfile: str = "Dockerfile") -> list[str]:
     return [
         f"--context={context}", f"--dockerfile={dockerfile}", f"--destination={dest_ref}",
-        f"--insecure-registry={registry_host}", f"--skip-tls-verify-registry={registry_host}",
         "--digest-file=/dev/termination-log", "--snapshot-mode=redo", "--cache=false", "--log-format=text",
     ]
 
@@ -70,7 +70,7 @@ def build_job(site: dict, seq: int, secret_keys: list[str], cfg: dict) -> dict:
     name = site["metadata"]["name"]
     spec = site["spec"]
     tag = f"{seq}-{sha8(name, seq, spec.get('repo'))}"
-    dest = f"{cfg['registry_internal']}/edge/site-{name}:{tag}"
+    dest = f"{cfg['registry_host']}/edge/site-{name}:{tag}"
     args = ["build", "--name", name, "--domain", spec["domain"],
             "--aliases", ",".join(spec.get("aliases") or []), "--repo", spec["repo"],
             "--branch", spec.get("branch") or "main", "--path", spec.get("path") or "",
@@ -100,12 +100,15 @@ def build_job(site: dict, seq: int, secret_keys: list[str], cfg: dict) -> dict:
                     }],
                     "containers": [{
                         "name": "kaniko", "image": cfg["kaniko_image"],
-                        "args": kaniko_args(dest, cfg["registry_internal"], "dir:///out/ctx"),
-                        "volumeMounts": [{"name": "out", "mountPath": "/out"}],
+                        "args": kaniko_args(dest, "dir:///out/ctx"),
+                        "volumeMounts": [{"name": "out", "mountPath": "/out"},
+                                         {"name": "registry-auth", "mountPath": "/kaniko/.docker", "readOnly": True}],
                         "resources": {"requests": {"cpu": "100m", "memory": "128Mi"},
                                       "limits": {"cpu": "2", "memory": "1Gi"}},
                     }],
-                    "volumes": [{"name": "work", "emptyDir": {}}, {"name": "out", "emptyDir": {}}],
+                    "volumes": [{"name": "work", "emptyDir": {}}, {"name": "out", "emptyDir": {}},
+                                {"name": "registry-auth", "secret": {"secretName": REGISTRY_SECRET,
+                                 "items": [{"key": "config.json", "path": "config.json"}]}}],
                 },
             },
         },
@@ -119,7 +122,7 @@ def manifest(entries: list[dict], cfg: dict) -> dict:
     sites = [{"name": e["name"], "repo": f"edge/site-{e['name']}", "digest": e["imageRef"].split("@", 1)[1],
               "domain": e["domain"], "aliases": e["aliases"], "type": e["type"]} for e in entries]
     version = sha8([(x["name"], x["digest"], x["domain"], x["aliases"], x["type"]) for x in sites])
-    return {"version": version, "registry": "http://" + cfg["registry_internal"], "sites": sites}
+    return {"version": version, "registry": cfg["registry_url"], "sites": sites}
 
 
 def ingress_route(sites: list[dict]) -> dict:

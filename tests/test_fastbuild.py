@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import http.server
 import json
@@ -6,21 +7,30 @@ import re
 import subprocess
 import sys
 import threading
+import urllib.error
+import urllib.parse
 from pathlib import Path
 
 import pytest
 
 import fastbuild
 import schema
+from registry_client import RegistryClient
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "runtime"))
 os.environ.setdefault("EDGE_ROOT", "/tmp/edge-agent-test")
 import edge_agent as ea  # noqa: E402
 
 
+USER, PASSWORD = "edge-services", "s3cret"
+
+
 class FakeRegistry(http.server.BaseHTTPRequestHandler):
+    """Registry with Docker token auth: 401 challenge -> /auth (basic) -> bearer token with granted scope."""
     blobs: dict = {}
     manifests: dict = {}
+    tokens: dict = {}
+    token_requests: list = []
 
     def log_message(self, *a):
         pass
@@ -28,47 +38,78 @@ class FakeRegistry(http.server.BaseHTTPRequestHandler):
     def _body(self):
         return self.rfile.read(int(self.headers.get("Content-Length", 0)))
 
-    def do_HEAD(self):  # noqa: N802
-        digest = self.path.rsplit("/", 1)[-1]
-        self.send_response(200 if digest in self.blobs else 404)
+    def _authorised(self, needs_push: bool) -> bool:
+        auth = self.headers.get("Authorization", "")
+        granted = self.tokens.get(auth.removeprefix("Bearer ")) if auth.startswith("Bearer ") else None
+        if granted and (not needs_push or "push" in granted):
+            return True
+        scope = "repository:edge/site-docs:pull" + (",push" if needs_push else "")
+        host = self.headers["Host"]
+        self.send_response(401)
+        self.send_header("WWW-Authenticate",
+                         f'Bearer realm="http://{host}/auth",service="registry.test",scope="{scope}"')
         self.send_header("Content-Length", "0")
         self.end_headers()
+        return False
+
+    def _send(self, code, body=b"", headers=()):
+        self.send_response(code)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        if self.path.startswith("/auth"):
+            expect = "Basic " + base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
+            if self.headers.get("Authorization") != expect:
+                return self._send(401, b"Auth failed.")
+            scope = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)["scope"][0]
+            self.token_requests.append(scope)
+            token = f"tok{len(self.tokens)}"
+            self.tokens[token] = scope.rsplit(":", 1)[1].split(",")
+            return self._send(200, json.dumps({"token": token, "expires_in": 300}).encode())
+        if self.path == "/v2/":
+            return self._authorised(False) and self._send(200)
+        if not self._authorised(False):
+            return
+        key = self.path.rsplit("/", 1)[-1]
+        data = self.blobs.get(key)
+        if data is None:  # manifest by tag or digest
+            data = self.manifests.get(key) or next(
+                (m for m in self.manifests.values() if "sha256:" + hashlib.sha256(m).hexdigest() == key), None)
+        self._send(200 if data else 404, data or b"")
+
+    def do_HEAD(self):  # noqa: N802
+        if not self._authorised(False):
+            return
+        self._send(200 if self.path.rsplit("/", 1)[-1] in self.blobs else 404)
 
     def do_POST(self):  # noqa: N802
-        self.send_response(202)
-        self.send_header("Location", "/v2/upload/1")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        if self._authorised(True):
+            self._send(202, headers=[("Location", f"http://{self.headers['Host']}/v2/edge/site-docs/blobs/uploads/1")])
 
     def do_PUT(self):  # noqa: N802
+        if not self._authorised(True):
+            return
         body = self._body()
-        if "/upload/" in self.path:
+        if "/blobs/uploads/" in self.path:
             digest = re.search(r"digest=(sha256:\w+)", self.path).group(1)
             assert "sha256:" + hashlib.sha256(body).hexdigest() == digest
             self.blobs[digest] = body
         else:
             self.manifests[self.path.rsplit("/", 1)[-1]] = body
-        self.send_response(201)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    def do_GET(self):  # noqa: N802
-        key = self.path.rsplit("/", 1)[-1]
-        data = self.blobs.get(key) or self.manifests.get(key)
-        if key.startswith("sha256:") and key not in self.blobs:  # manifest by digest
-            data = next((m for m in self.manifests.values() if "sha256:" + hashlib.sha256(m).hexdigest() == key), None)
-        self.send_response(200 if data else 404)
-        self.send_header("Content-Length", str(len(data or b"")))
-        self.end_headers()
-        self.wfile.write(data or b"")
+        self._send(201)
 
 
 @pytest.fixture
 def registry():
     FakeRegistry.blobs, FakeRegistry.manifests = {}, {}
+    FakeRegistry.tokens, FakeRegistry.token_requests = {}, []
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeRegistry)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield f"127.0.0.1:{srv.server_port}"
+    yield RegistryClient(f"http://127.0.0.1:{srv.server_port}", USER, PASSWORD)
     srv.shutdown()
 
 
@@ -101,7 +142,7 @@ def test_fast_build_pushes_a_layer_the_agent_can_fetch(tmp_path, registry, monke
     monkeypatch.setattr(ea, "ROOT", tmp_path / "edge")
     for d in ("store", "tmp"):
         (tmp_path / "edge" / d).mkdir(parents=True)
-    store = ea.fetch_site(f"http://{registry}", {"name": "docs", "repo": "edge/site-docs", "digest": res["digest"]})
+    store = ea.fetch_site(registry, {"name": "docs", "repo": "edge/site-docs", "digest": res["digest"]})
     assert (store / "sites/docs.test/index.html").read_text() == "<h1>hi</h1>"
     meta = json.loads((store / "edge/docs/meta.json").read_text())
     assert meta["type"] == "static" and meta["aliases"] == ["www.docs.test"]
@@ -139,3 +180,32 @@ def test_size_limit(tmp_path, registry, monkeypatch):
     url = git_repo(tmp_path, {"edge-serve.yml": "build: {engine: static}\n", "big.txt": "x" * 100})
     with pytest.raises(schema.ConfigError, match="limit"):
         fastbuild.build_and_push(spec(url), "docs", "1", None, registry)
+
+
+def test_push_and_pull_use_one_cached_token_per_repo(tmp_path, registry):
+    url = git_repo(tmp_path, {"edge-serve.yml": "build: {engine: static}\n", "index.html": "x"})
+    res = fastbuild.build_and_push(spec(url), "docs", "1", None, registry)
+    assert FakeRegistry.token_requests == ["repository:edge/site-docs:pull,push"]  # requested up front, reused
+    assert registry.read("GET", f"/v2/edge/site-docs/manifests/{res['digest']}")
+
+
+def test_wrong_credentials_are_rejected(tmp_path, registry):
+    bad = RegistryClient(registry.base, USER, "wrong")
+    url = git_repo(tmp_path, {"edge-serve.yml": "build: {engine: static}\n", "index.html": "x"})
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        fastbuild.build_and_push(spec(url), "docs", "1", None, bad)
+    assert exc.value.code == 401
+
+
+def test_expired_token_is_refreshed_via_the_challenge(registry):
+    try:
+        registry.read("GET", "/v2/edge/site-docs/manifests/nope")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 404  # authenticated fine, the manifest just does not exist
+    FakeRegistry.tokens.clear()  # the registry forgets every token (expiry/restart)
+    registry._tokens.clear()
+    try:
+        registry.read("GET", "/v2/edge/site-docs/manifests/nope")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 404
+    assert len(FakeRegistry.token_requests) == 2

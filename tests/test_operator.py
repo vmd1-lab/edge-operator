@@ -9,7 +9,7 @@ SITE = {"apiVersion": "edge.vmd1.dev/v1alpha1", "kind": "EdgeSite",
                  "branch": "main", "path": "web"}}
 CFG = {"builder_image": "ghcr.io/vmd1/edge-builder:latest", "runtime_image": "ghcr.io/vmd1/edge-runtime:latest",
        "kaniko_image": "gcr.io/kaniko-project/executor:v1.23.2", "curl_image": "curlimages/curl:8",
-       "registry_internal": "registry.registry.svc.cluster.local:5000", "registry_public": "registry.example.com"}
+       "registry_host": "registry.example.com", "registry_url": "https://registry.example.com"}
 
 
 def test_build_job_pinned_to_uk_home_amd64():
@@ -18,8 +18,13 @@ def test_build_job_pinned_to_uk_home_amd64():
     assert pod["nodeSelector"] == {"topology.kubernetes.io/zone": "uk-home", "kubernetes.io/arch": "amd64"}
     assert "tolerations" not in pod
     assert "--path" in pod["initContainers"][0]["args"]
-    assert any("registry.registry.svc.cluster.local:5000/edge/site-docs:3-" in a
-               for a in pod["containers"][0]["args"])
+    kaniko = pod["containers"][0]
+    assert any("--destination=registry.example.com/edge/site-docs:3-" in a for a in kaniko["args"])
+    assert not any("insecure" in a for a in kaniko["args"])
+    mount = next(m for m in kaniko["volumeMounts"] if m["name"] == "registry-auth")
+    assert mount["mountPath"] == "/kaniko/.docker"
+    vol = next(v for v in pod["volumes"] if v["name"] == "registry-auth")
+    assert vol["secret"] == {"secretName": "edge-registry-creds", "items": [{"key": "config.json", "path": "config.json"}]}
 
 
 @pytest.mark.parametrize("mutate", [
@@ -45,14 +50,14 @@ def test_site_hash_changes_with_spec_secrets_and_trigger():
 
 
 def test_manifest_lists_digests_and_is_deterministic():
-    entries = [{"name": "docs", "imageRef": "r:5000/edge/site-docs@sha256:aa", "domain": "docs.dev",
+    entries = [{"name": "docs", "imageRef": "registry.example.com/edge/site-docs@sha256:aa", "domain": "docs.dev",
                 "aliases": ["www.docs.dev"], "type": "static", "crons": []}]
     m = jobs.manifest(entries, CFG)
-    assert m["registry"] == "http://registry.registry.svc.cluster.local:5000"
+    assert m["registry"] == "https://registry.example.com"
     assert m["sites"][0] == {"name": "docs", "repo": "edge/site-docs", "digest": "sha256:aa", "domain": "docs.dev",
                              "aliases": ["www.docs.dev"], "type": "static"}
     assert m["version"] == jobs.manifest(entries, CFG)["version"]
-    entries[0]["imageRef"] = "r:5000/edge/site-docs@sha256:bb"
+    entries[0]["imageRef"] = "registry.example.com/edge/site-docs@sha256:bb"
     assert m["version"] != jobs.manifest(entries, CFG)["version"]
 
 

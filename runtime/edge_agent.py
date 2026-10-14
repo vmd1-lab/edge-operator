@@ -3,11 +3,11 @@
 
 The desired state is a small manifest (ConfigMap volume, written by the edge-operator):
 
-    {"version": "ab12cd34", "registry": "http://registry.registry.svc.cluster.local:5000",
+    {"version": "ab12cd34", "registry": "https://registry.example.com",
      "sites": [{"name": "docs", "repo": "edge/site-docs", "digest": "sha256:...", "type": "static", ...}]}
 
-For every site the agent fetches the (single-layer) site image straight from the registry over HTTP,
-verifies it by digest, unpacks it into a content-addressed store, assembles a new "generation"
+For every site the agent fetches the (single-layer) site image straight from the registry over HTTPS (token auth with the
+credentials in EDGE_REGISTRY_USERNAME / EDGE_REGISTRY_PASSWORD), verifies it by digest, unpacks it into a content-addressed store, assembles a new "generation"
 (symlinks + nginx/workerd config), validates it with `nginx -t`, atomically swaps /srv/edge/current and
 reloads nginx. Nothing is pulled by the kubelet and no pod restarts. A failed update keeps serving the
 previous generation.
@@ -25,11 +25,11 @@ import tarfile
 import tempfile
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bundle import assemble  # noqa: E402
+from registry_client import RegistryClient  # noqa: E402
 
 ROOT = Path(os.environ.get("EDGE_ROOT", "/srv/edge"))
 MANIFEST = Path(os.environ.get("EDGE_MANIFEST", "/etc/edge-manifest/manifest.json"))
@@ -50,10 +50,6 @@ def log(msg: str):
 
 
 # ------------------------------------------------------------------ fetching and unpacking
-
-def http_get(url: str, timeout: int = 60):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": ACCEPT}), timeout=timeout)
-
 
 def safe_extract(tf: tarfile.TarFile, dest: Path, budget: list):
     """Extract regular files and directories only; never write outside `dest`."""
@@ -81,15 +77,14 @@ def safe_extract(tf: tarfile.TarFile, dest: Path, budget: list):
         # symlinks, hardlinks and device nodes are ignored
 
 
-def fetch_site(registry: str, site: dict) -> Path:
+def fetch_site(client: RegistryClient, site: dict) -> Path:
     """Return the store directory for site@digest, downloading it if needed."""
     digest = site["digest"]
     store = ROOT / "store" / f"{site['name']}@{digest.replace(':', '-')}"
     if store.is_dir():
         return store
-    base = f"{registry.rstrip('/')}/v2/{site['repo']}"
-    with http_get(f"{base}/manifests/{digest}") as resp:
-        body = resp.read()
+    base = f"/v2/{site['repo']}"
+    body = client.read("GET", f"{base}/manifests/{digest}", headers={"Accept": ACCEPT})
     if "sha256:" + hashlib.sha256(body).hexdigest() != digest:
         raise ValueError(f"manifest digest mismatch for {site['name']}")
     layers = json.loads(body).get("layers", [])
@@ -99,7 +94,7 @@ def fetch_site(registry: str, site: dict) -> Path:
         for layer in layers:
             with tempfile.NamedTemporaryFile(dir=ROOT / "tmp") as blob:
                 h = hashlib.sha256()
-                with http_get(f"{base}/blobs/{layer['digest']}", timeout=300) as resp:
+                with client.open("GET", f"{base}/blobs/{layer['digest']}") as resp:
                     for chunk in iter(lambda: resp.read(1 << 20), b""):
                         h.update(chunk)
                         blob.write(chunk)
@@ -167,6 +162,7 @@ class Agent:
     def __init__(self):
         self.nginx: subprocess.Popen | None = None
         self.workerd: subprocess.Popen | None = None
+        self.client: RegistryClient | None = None
         self.applied = EMPTY
         self.previous = EMPTY
         self.attempting = ""
@@ -191,10 +187,17 @@ class Agent:
             self.error = f"invalid manifest: {exc}"
             return raw, None
 
+    def registry_client(self, url: str) -> RegistryClient:
+        if self.client is None or self.client.base != url.rstrip("/"):
+            self.client = RegistryClient(url, os.environ.get("EDGE_REGISTRY_USERNAME"),
+                                         os.environ.get("EDGE_REGISTRY_PASSWORD"))
+        return self.client
+
     # -- apply
     def apply(self, manifest: dict):
         self.attempting = manifest["version"]
-        stores = {s["name"]: fetch_site(manifest["registry"], s) for s in manifest["sites"]}
+        client = self.registry_client(manifest["registry"])
+        stores = {s["name"]: fetch_site(client, s) for s in manifest["sites"]}
         gen = build_generation(manifest, stores)
         check_nginx(gen)
         swap_current(gen)

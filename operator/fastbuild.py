@@ -13,7 +13,6 @@ import shutil
 import tarfile
 import tempfile
 import urllib.error
-import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -104,70 +103,57 @@ def pack(rootfs: Path, dest: Path) -> tuple[str, str, int]:
     return "sha256:" + h.hexdigest(), "sha256:" + raw.hexdigest(), total
 
 
-# ---------------------------------------------------------------- registry client (Docker Registry HTTP API v2)
+# ---------------------------------------------------------------- registry push (Docker Registry HTTP API v2)
 
-def _call(method: str, url: str, data=None, headers: dict | None = None):
-    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
-    return urllib.request.urlopen(req, timeout=120)
-
-
-def _blob_exists(base: str, digest: str) -> bool:
+def _blob_exists(client, repo: str, digest: str) -> bool:
     try:
-        with _call("HEAD", f"{base}/blobs/{digest}"):
-            return True
+        client.open("HEAD", f"/v2/{repo}/blobs/{digest}").close()
+        return True
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return False
         raise
 
 
-def _upload_blob(registry: str, base: str, digest: str, data):
+def _upload_blob(client, repo: str, digest: str, data):
     """data: bytes or an open binary file."""
-    if _blob_exists(base, digest):
+    if _blob_exists(client, repo, digest):
         return
-    with _call("POST", f"{base}/blobs/uploads/", data=b"", headers={"Content-Length": "0"}) as resp:
+    with client.open("POST", f"/v2/{repo}/blobs/uploads/", data=b"", headers={"Content-Length": "0"}) as resp:
         location = resp.headers["Location"]
-    if location.startswith("/"):
-        location = registry + location
     sep = "&" if "?" in location else "?"
-    if isinstance(data, bytes):
-        size = len(data)
-    else:
-        size = os.fstat(data.fileno()).st_size
-    with _call("PUT", f"{location}{sep}digest={digest}", data=data,
-               headers={"Content-Type": "application/octet-stream", "Content-Length": str(size)}):
-        pass
+    size = len(data) if isinstance(data, bytes) else os.fstat(data.fileno()).st_size
+    client.open("PUT", f"{location}{sep}digest={digest}", data=data,
+                headers={"Content-Type": "application/octet-stream", "Content-Length": str(size)}).close()
 
 
-def push(registry_host: str, repo: str, tag: str, layer_path: Path, layer_digest: str, diff_id: str) -> str:
+def push(client, repo: str, tag: str, layer_path: Path, layer_digest: str, diff_id: str) -> str:
     """Push a single-layer image; returns the manifest digest."""
-    registry = f"http://{registry_host}"
-    base = f"{registry}/v2/{repo}"
     config = json.dumps({"architecture": "amd64", "os": "linux", "config": {},
                          "rootfs": {"type": "layers", "diff_ids": [diff_id]}}, sort_keys=True).encode()
     config_digest = "sha256:" + hashlib.sha256(config).hexdigest()
     with open(layer_path, "rb") as f:
-        _upload_blob(registry, base, layer_digest, f)
-    _upload_blob(registry, base, config_digest, config)
+        _upload_blob(client, repo, layer_digest, f)
+    _upload_blob(client, repo, config_digest, config)
     manifest = json.dumps({
         "schemaVersion": 2, "mediaType": MANIFEST_TYPE,
         "config": {"mediaType": CONFIG_TYPE, "size": len(config), "digest": config_digest},
         "layers": [{"mediaType": LAYER_TYPE, "size": layer_path.stat().st_size, "digest": layer_digest}],
     }, sort_keys=True).encode()
-    with _call("PUT", f"{base}/manifests/{tag}", data=manifest,
-               headers={"Content-Type": MANIFEST_TYPE, "Content-Length": str(len(manifest))}):
-        pass
+    client.open("PUT", f"/v2/{repo}/manifests/{tag}", data=manifest,
+                headers={"Content-Type": MANIFEST_TYPE, "Content-Length": str(len(manifest))}).close()
     return "sha256:" + hashlib.sha256(manifest).hexdigest()
 
 
-def build_and_push(spec: dict, name: str, tag: str, token: str | None, registry_host: str) -> dict:
+def build_and_push(spec: dict, name: str, tag: str, token: str | None, client) -> dict:
+    """`client` is a registry_client.RegistryClient (token auth)."""
     """Returns {"sha", "digest"}; raises NotEligible or schema.ConfigError."""
     tmp = Path(tempfile.mkdtemp(prefix=f"fast-{name}-"))
     try:
         rootfs, sha = prepare(spec, name, token, tmp)
         layer = tmp / "layer.tar.gz"
         layer_digest, diff_id, _ = pack(rootfs, layer)
-        digest = push(registry_host, f"edge/site-{name}", tag, layer, layer_digest, diff_id)
+        digest = push(client, f"edge/site-{name}", tag, layer, layer_digest, diff_id)
         return {"sha": sha, "digest": digest}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
