@@ -34,8 +34,9 @@ def test_each_file_rebuilds_only_the_images_that_copy_it():
     assert decide("edge-services/builder/render.py")[1] == ["edge-builder", "edge-runtime", "edge-operator"]
 
 
-def test_workflow_change_rebuilds_everything():
-    assert decide(".github/workflows/edge-images.yaml")[1] == ["edge-builder", "edge-runtime", "edge-operator"]
+def test_ci_only_changes_rerun_tests_but_build_no_images():
+    assert decide(".github/workflows/edge-images.yaml") == (True, [])
+    assert decide(".github/scripts/edge-images-changes.sh") == (True, [])
 
 
 def test_dockerfile_copies_match_the_patterns():
