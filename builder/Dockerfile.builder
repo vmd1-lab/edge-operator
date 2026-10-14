@@ -1,5 +1,5 @@
 # Build environment for edge-services build Jobs (amd64, uk-home nodes only).
-FROM node:20-bookworm-slim
+FROM node:22-bookworm-slim
 
 ARG HUGO_VERSION=0.165.0
 ARG WRANGLER_VERSION=4
