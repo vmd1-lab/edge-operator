@@ -180,8 +180,8 @@ How to fill it in:
 - **`name`**: derived from the repo name; it must be unique, so ask the owner if unsure.
 - **`domain`**: use the hostname the owner gave you. If none was given, propose `<name>.vmd1.dev` and say it is a
   proposal. Hostnames must be lowercase. One-level names under `vmd1.dev`, `example.org`, `example.edu` and `example.net`
-  need no DNS or certificate work; anything else (other domains, `a.b.vmd1.dev`) does, so flag it. Never use the bare
-  `vmd1.dev`: it is still served by the legacy deployment.
+  need no DNS or certificate work; anything else (other domains, `a.b.vmd1.dev`) does, so flag it. Never reuse a hostname that is
+  already an EdgeSite (e.g. `vmd1.dev` and `gossip.vmd1.dev` are taken).
 - **`repo`**: must be an `https://github.com/vmd1/...` URL (other hosts are rejected by the platform).
 - **Private repo / Worker secrets:** say which Secrets the owner must create in the `vmd1-web` namespace and which keys
   they need (for Worker secrets: the key names your code reads from `env`, e.g. `API_KEY`; for private repos: key `token`).
