@@ -8,7 +8,7 @@ CRD-driven, stateless edge serving. Declare an `EdgeSite`; the in-cluster `edge-
 
 | Path | Purpose |
 | :--- | :--- |
-| [crd/edgesite-crd.yaml](crd/edgesite-crd.yaml) | `EdgeSite` CRD (copy lives in `kubernetes/resources/crds-and-operators/edgesite/`). |
+| [../kubernetes/resources/](../kubernetes/resources/applications/edge-sites/README.md) | All cluster manifests (CRD, operator, DaemonSet, EdgeSites) live here, not in this directory. |
 | [builder/](builder) | Build engine (`builder.py`), `edge-serve.yml`/wrangler validation (`schema.py`), nginx + workerd rendering (`render.py`, `nginx_template.conf`), config assembly (`bundle.py`), `Dockerfile.builder`. |
 | [operator/](operator) | `controller.py` (kopf), `jobs.py` (Job/manifest/IngressRoute builders), `fastbuild.py` (no-Job path for plain static sites), `Dockerfile` (context `edge-services/`). |
 | [runtime/](runtime) | Edge runtime image: nginx (tuned) + workerd + `edge_agent.py` (PID 1: sync, validate, swap, reload). Build context is `edge-services/`. |
