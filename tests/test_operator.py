@@ -29,7 +29,7 @@ def test_build_job_pinned_to_uk_home_amd64():
 
 @pytest.mark.parametrize("mutate", [
     lambda p: p.pop("nodeSelector"),
-    lambda p: p.update(nodeSelector={"topology.kubernetes.io/zone": "uk-cloud"}),
+    lambda p: p.update(nodeSelector={"topology.kubernetes.io/zone": "uk-london-cloud"}),
     lambda p: p.update(nodeName="zeus-01"),
     lambda p: p.update(tolerations=[{"operator": "Exists"}]),
     lambda p: p.update(tolerations=[{"key": "node-role", "operator": "Equal", "value": "ingress"}]),
