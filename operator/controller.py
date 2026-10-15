@@ -265,6 +265,10 @@ def site_tick(site: dict, all_sites: list[dict]):
             if nxt.replace(tzinfo=dt.timezone.utc) <= now():
                 reason = "scheduled rebuild"
     if not reason:
+        # A spec change that is not part of site_hash (e.g. spec.auth) needs no rebuild, but the status must still
+        # report the generation as observed or Flux/kstatus reads the site as InProgress forever.
+        if st.get("observedGeneration") != site["metadata"]["generation"]:
+            set_status(name, observedGeneration=site["metadata"]["generation"])
         return
     seq = int(st.get("buildSeq", 0)) + 1
     if FAST_PATH and try_fast_build(site, seq, desired, reason):

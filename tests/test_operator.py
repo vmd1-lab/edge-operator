@@ -311,3 +311,31 @@ def test_routing_uses_the_live_auth_and_fails_closed(monkeypatch):
     n = len(patched)
     controller.reconcile_routing(served, live({"paths": ["bad"]}))  # invalid: nothing routed, route removed
     assert len(patched) == n and deleted
+
+
+def test_a_spec_change_that_needs_no_rebuild_still_marks_the_generation_observed(monkeypatch):
+    """spec.auth is not in site_hash, so editing it bumps metadata.generation without a build; the status used to keep
+    the old observedGeneration and Flux's health check reported the EdgeSite InProgress forever."""
+    import controller
+    import re
+    from datetime import datetime, timezone
+
+    spec = {**SITE["spec"], "auth": {"paths": ["/white-hat"]}}
+    desired = jobs.site_hash(spec, [])
+    status = {"imageRef": "r/x@sha256:1", "builtHash": desired, "lastBuildSha": "abc", "observedGeneration": 3,
+              "lastPoll": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    site = {**SITE, "spec": spec, "status": status,
+            "metadata": {**SITE["metadata"], "generation": 4, "creationTimestamp": "2026-01-01T00:00:00Z"}}
+    calls = []
+    monkeypatch.setattr(controller, "ALLOWLIST", [re.compile("github.com/vmd1/")])
+    monkeypatch.setattr(controller, "apis", lambda: (None, None, None, None))
+    monkeypatch.setattr(controller, "secret_key_names", lambda ref: [])
+    monkeypatch.setattr(controller, "set_status", lambda name, **f: calls.append((name, f)))
+
+    controller.site_tick(site, [site])
+    assert calls == [(site["metadata"]["name"], {"observedGeneration": 4})]
+
+    calls.clear()
+    site["status"]["observedGeneration"] = 4
+    controller.site_tick(site, [site])
+    assert calls == []
