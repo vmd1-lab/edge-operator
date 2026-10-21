@@ -43,7 +43,7 @@ CFG = {
     "builder_image": os.environ.get("BUILDER_IMAGE", "ghcr.io/vmd1/edge-builder:latest@sha256:0d353f215003c241ac913c90c4a60f62c1b21ed22accc8973517f1bcceacb1b2"),
     "runtime_image": os.environ.get("RUNTIME_IMAGE", "ghcr.io/vmd1/edge-runtime:latest@sha256:4f8ae46bf6733d479b624c07a7eb48f3ef60a3e88bdb847a9fb3df98062b62cb"),
     "kaniko_image": os.environ.get("KANIKO_IMAGE", "gcr.io/kaniko-project/executor:v1.23.2@sha256:9e69fd4330ec887829c780f5126dd80edc663df6def362cd22e79bcdf00ac53f"),
-    "curl_image": os.environ.get("CURL_IMAGE", "curlimages/curl:8.23.0@sha256:a134550be58ab783810e613ae96fd253c38f7bdd16d9bf9be350700c7a29ac06"),
+    "curl_image": os.environ.get("CURL_IMAGE", "curlimages/curl:8.23.0@sha256:11e64e28c5f58c8d93ee95fcf22ac055f48b0bc440e0ce7d8013bbb5ad6aa8ac"),
     # Domains that have an oauth2-proxy-<domain-slug> middleware (Authelia login) usable by `spec.auth`.
     "auth_domains": tuple(d for d in os.environ.get("EDGE_AUTH_DOMAINS", ",".join(jobs.DEFAULT_AUTH_DOMAINS)).split(",") if d),
     # One registry for everything: Kaniko and the fast path push to it, the edge agents pull from it (token auth).
