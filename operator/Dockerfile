@@ -1,5 +1,5 @@
 # Build with the edge-services/ directory as context.
-FROM python:3.12-slim@sha256:2259debdc6af85626058a15a7bf44ad6a68b8c98c9ae82a02cf5cdb92f096d47
+FROM python:3.12-slim@sha256:cb33f7f771ecec2ef1225cf39b159591a040391bd73e4c01f00fdfc4c47611d2
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates nginx-light \
  && rm -rf /var/lib/apt/lists/*
 COPY operator/requirements.txt /app/requirements.txt
