@@ -2,13 +2,13 @@
 
 CRD-driven, stateless edge serving. Declare an `EdgeSite`; the in-cluster `edge-operator` builds it on the
 `uk-home` nodes and pushes a small per-site image to the in-cluster registry. The edge pods run a fixed runtime image whose
-`edge-agent` fetches just the changed site (no image pull, no restart) and hot-swaps it. See [PLAN.md](PLAN.md) for the design and [../kubernetes/resources/applications/edge-sites](../kubernetes/resources/applications/edge-sites/README.md) for the deployment.
+`edge-agent` fetches just the changed site (no image pull, no restart) and hot-swaps it. See [PLAN.md](PLAN.md) for the design and [../kubernetes/resources/edge/edge-sites](../kubernetes/resources/edge/edge-sites/README.md) for the deployment.
 
 ## Layout
 
 | Path | Purpose |
 | :--- | :--- |
-| [../kubernetes/resources/](../kubernetes/resources/applications/edge-sites/README.md) | All cluster manifests (CRD, operator, DaemonSet, EdgeSites) live here, not in this directory. |
+| [../kubernetes/resources/](../kubernetes/resources/edge/edge-sites/README.md) | All cluster manifests (CRD, operator, DaemonSet, EdgeSites) live here, not in this directory. |
 | [builder/](builder) | Build engine (`builder.py`), `edge-serve.yml`/wrangler validation (`schema.py`), nginx + workerd rendering (`render.py`, `nginx_template.conf`), config assembly (`bundle.py`), `Dockerfile.builder`. |
 | [operator/](operator) | `controller.py` (kopf), `jobs.py` (Job/manifest/IngressRoute builders), `fastbuild.py` (no-Job path for plain static sites), `Dockerfile` (context `edge-services/`). |
 | [runtime/](runtime) | Edge runtime image: nginx (tuned) + workerd + `edge_agent.py` (PID 1: sync, validate, swap, reload). Build context is `edge-services/`. |

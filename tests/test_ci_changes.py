@@ -17,7 +17,7 @@ def decide(*files):
 
 def test_docs_and_manifests_build_nothing():
     assert decide("edge-services/SITE-SETUP.md", "edge-services/PLAN.md", "README.md") == (False, [])
-    assert decide("kubernetes/resources/applications/edge-sites/sites/gossip.yaml") == (False, [])
+    assert decide("kubernetes/resources/edge/edge-sites/sites/gossip.yaml") == (False, [])
     assert decide() == (False, [])
 
 
