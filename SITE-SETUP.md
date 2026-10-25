@@ -179,7 +179,7 @@ How to fill it in:
   responses are never cacheable. It only works for hostnames under `vmd1.dev`, `example.net`, `example.edu` or `example.org`
   (all hostnames of the site on the same one); otherwise the site is marked `Invalid` and is not routed at all.
 - **Quote numeric map keys** in the manifest (`"404": /404.html`, not `404: /404.html`): Flux's kustomize cannot
-  convert integer-keyed maps and the whole `applications` layer stops reconciling. (In a repo `edge-serve.yml` unquoted keys are fine.)
+  convert integer-keyed maps and the whole `edge` group stops reconciling. (In a repo `edge-serve.yml` unquoted keys are fine.)
 - **`serve`**: static sites: the config from section 2, as YAML under `spec.serve`. Omit it only when you committed an
   `edge-serve.yml` to the repo instead. Not for Workers.
 - **`name`**: derived from the repo name; it must be unique, so ask the owner if unsure.
