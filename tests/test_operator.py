@@ -339,3 +339,49 @@ def test_a_spec_change_that_needs_no_rebuild_still_marks_the_generation_observed
     site["status"]["observedGeneration"] = 4
     controller.site_tick(site, [site])
     assert calls == []
+
+
+# ------------------------------------------------------------------ spec.tailnetOnly
+
+TAILNET = {"name": "tailnet-only", "namespace": "traefik"}
+
+
+def test_tailnet_only_is_first_on_the_whole_site():
+    r = jobs.ingress_route([_site("a", "a.vmd1.dev", aliases=["b.vmd1.dev"], tailnetOnly=True)])["spec"]["routes"]
+    assert len(r) == 1 and r[0]["middlewares"][0] == TAILNET
+    assert "edge-retry" in _mw(r[0]) and "static-cache-headers" in _mw(r[0])  # the rest of the public chain is unchanged
+
+
+def test_tailnet_only_sits_in_front_of_the_login():
+    r = jobs.ingress_route([_site("k", "app.example.net", auth={}, tailnetOnly=True)])["spec"]["routes"][0]
+    mw = _mw(r)
+    assert r["middlewares"][0] == TAILNET and mw.index("tailnet-only") < mw.index("oauth2-proxy-example-net")
+
+
+def test_tailnet_only_covers_the_public_part_of_a_path_gated_site_too():
+    routes = jobs.ingress_route([_site("a", "vmd1.dev", auth={"paths": ["/admin"]}, tailnetOnly=True)])["spec"]["routes"]
+    assert len(routes) == 2 and all(r["middlewares"][0] == TAILNET for r in routes)
+
+
+def test_workers_get_the_guard_without_the_static_cache_headers():
+    r = jobs.ingress_route([_site("w", "w.vmd1.dev", type="worker", tailnetOnly=True)])["spec"]["routes"][0]
+    assert r["middlewares"][0] == TAILNET and "static-cache-headers" not in _mw(r)
+
+
+@pytest.mark.parametrize("extra", [{}, {"tailnetOnly": False}, {"tailnetOnly": None}])
+def test_without_tailnet_only_routes_are_unchanged(extra):
+    r = jobs.ingress_route([_site("a", "a.vmd1.dev", **extra)])["spec"]["routes"][0]
+    assert "tailnet-only" not in _mw(r)
+
+
+@pytest.mark.parametrize("value", ["true", 1, "yes", [], {}])
+def test_an_invalid_tailnet_only_is_rejected_and_never_routed(value):
+    assert "must be true or false" in jobs.tailnet_error({"domain": "a.vmd1.dev", "tailnetOnly": value})
+    routes = jobs.ingress_route([_site("bad", "bad.vmd1.dev", tailnetOnly=value), _site("ok", "ok.vmd1.dev")])["spec"]["routes"]
+    assert [r["match"] for r in routes] == ["Host(`ok.vmd1.dev`)"]
+
+
+def test_valid_and_absent_tailnet_only_have_no_error():
+    for spec in ({"domain": "a.vmd1.dev"}, {"domain": "a.vmd1.dev", "tailnetOnly": True},
+                 {"domain": "a.vmd1.dev", "tailnetOnly": False}):
+        assert jobs.tailnet_error(spec) is None

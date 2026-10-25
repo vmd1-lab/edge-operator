@@ -178,6 +178,11 @@ How to fill it in:
   gates just those path prefixes. The login is Authelia (access needs the lldap group `Domain: <domain>`), and protected
   responses are never cacheable. It only works for hostnames under `vmd1.dev`, `example.net`, `example.edu` or `example.org`
   (all hostnames of the site on the same one); otherwise the site is marked `Invalid` and is not routed at all.
+- **`tailnetOnly`** (only for internal tools): `tailnetOnly: true` makes the whole site reachable only from the tailnet. The
+  operator puts the cluster's `tailnet-only` Traefik middleware first on every route of the site, so anyone not on Tailscale
+  gets the branded 403 (before any login). It works for any domain whose DNS goes through the PowerDNS shadow zones
+  (`vmd1.dev`, `example.net`, `example.edu`, `example.org`), combines with `auth` (the login stays behind it) and, like `auth`,
+  applies to the live spec without a rebuild. Anything other than `true`/`false` marks the site `Invalid` and unrouted.
 - **Quote numeric map keys** in the manifest (`"404": /404.html`, not `404: /404.html`): Flux's kustomize cannot
   convert integer-keyed maps and the whole `edge` group stops reconciling. (In a repo `edge-serve.yml` unquoted keys are fine.)
 - **`serve`**: static sites: the config from section 2, as YAML under `spec.serve`. Omit it only when you committed an

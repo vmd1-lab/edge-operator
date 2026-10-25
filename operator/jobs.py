@@ -172,17 +172,35 @@ def auth_error(spec: dict, domains=DEFAULT_AUTH_DOMAINS) -> str | None:
     return None
 
 
+TAILNET_MW = {"name": "tailnet-only", "namespace": "traefik"}  # proxy/traefik: refuses clients outside the tailnet
+
+
+def tailnet_error(spec: dict) -> str | None:
+    """Why spec.tailnetOnly cannot be honoured (None = fine or absent). A site with an invalid value must not be routed."""
+    value = spec.get("tailnetOnly")
+    if value is None or isinstance(value, bool):
+        return None
+    return "spec.tailnetOnly must be true or false"
+
+
 def ingress_route(sites: list[dict], auth_domains=DEFAULT_AUTH_DOMAINS) -> dict:
     """One IngressRoute for every served site; workers skip the static cache-header middleware.
 
     Sites with `auth` are gated by the domain's oauth2-proxy (Authelia) middleware: the whole site, or only the given
     path prefixes via extra rules with a very high explicit priority. Protected responses are never cacheable. A site
-    whose auth block is invalid is not routed at all (fail closed, never served ungated)."""
+    whose auth block is invalid is not routed at all (fail closed, never served ungated).
+
+    Sites with `tailnetOnly: true` get the `tailnet-only` middleware first on every route they have (the whole site,
+    even when `auth` only covers some paths); other clients are refused with the branded 403 before anything else runs.
+    An invalid value is treated like an invalid auth block: the site is not routed."""
     backend = [{"name": "edge-sites", "port": 80, "serversTransport": "edge-transport", "nativeLB": True}]
     routes = []
     for s in sorted(sites, key=lambda x: x["name"]):
+        if tailnet_error(s) is not None:
+            continue
+        guard = [TAILNET_MW] if s.get("tailnetOnly") is True else []
         hosts = " || ".join(f"Host(`{h}`)" for h in [s["domain"], *s.get("aliases", [])])
-        public_mw = [{"name": "edge-retry"}, {"name": "compress", "namespace": "traefik"}]
+        public_mw = guard + [{"name": "edge-retry"}, {"name": "compress", "namespace": "traefik"}]
         if s.get("type") != "worker":
             public_mw.append({"name": "static-cache-headers"})
         auth = s.get("auth")
@@ -192,7 +210,7 @@ def ingress_route(sites: list[dict], auth_domains=DEFAULT_AUTH_DOMAINS) -> dict:
         if auth_error(s, auth_domains) is not None:
             continue
         domain = match_auth_domain(s["domain"], auth_domains)
-        gated_mw = [{"name": "rate-limit", "namespace": "traefik"},
+        gated_mw = guard + [{"name": "rate-limit", "namespace": "traefik"},
                     {"name": auth_middleware_name(domain), "namespace": "oauth2-proxy"},  # authenticate first
                     {"name": "edge-no-store"}, {"name": "edge-retry"}, {"name": "compress", "namespace": "traefik"},
                     {"name": "security-headers", "namespace": "traefik"}]

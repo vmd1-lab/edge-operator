@@ -134,7 +134,7 @@ def validate_site(site: dict, all_sites: list[dict]) -> str | None:
             return f"hostname(s) {sorted(clash)} already claimed by EdgeSite {other['metadata']['name']}"
     if spec.get("schedule") and not croniter.is_valid(spec["schedule"]):
         return f"invalid schedule {spec['schedule']!r}"
-    err = jobs.auth_error(spec, CFG["auth_domains"])
+    err = jobs.auth_error(spec, CFG["auth_domains"]) or jobs.tailnet_error(spec)
     if err:
         return err
     if spec.get("serve") is not None:
@@ -437,8 +437,9 @@ def reconcile_routing(served: list[dict], sites: list[dict]):
     """IngressRoute + Worker cron CronJobs for what is actually being served."""
     custom, _, batch, _ = apis()
     live = {s["metadata"]["name"]: s for s in sites}
-    # Routing always uses the current `auth` of the live EdgeSite (changing it does not republish the manifest).
-    # A site whose auth block is invalid is dropped from routing: fail closed, never keep serving it ungated.
+    # Routing always uses the current `auth` and `tailnetOnly` of the live EdgeSite (changing them does not republish
+    # the manifest). A site whose auth block or tailnetOnly value is invalid is dropped from routing: fail closed,
+    # never keep serving it ungated or reachable from outside the tailnet.
     routed = []
     for e in served:
         site = live.get(e["name"])
@@ -447,7 +448,14 @@ def reconcile_routing(served: list[dict], sites: list[dict]):
         auth = site["spec"].get("auth")
         if auth is not None and jobs.auth_error(site["spec"], CFG["auth_domains"]):
             continue
-        routed.append({**e, "auth": auth} if auth is not None else {k: v for k, v in e.items() if k != "auth"})
+        if jobs.tailnet_error(site["spec"]):
+            continue
+        entry = {k: v for k, v in e.items() if k not in ("auth", "tailnetOnly")}
+        if auth is not None:
+            entry["auth"] = auth
+        if site["spec"].get("tailnetOnly") is not None:
+            entry["tailnetOnly"] = site["spec"]["tailnetOnly"]
+        routed.append(entry)
     if routed:
         body = jobs.ingress_route(routed, CFG["auth_domains"])
         if ignore_404(custom.get_namespaced_custom_object, "traefik.io", "v1alpha1", NS, "ingressroutes",
