@@ -4,7 +4,7 @@ import yaml
 
 import schema
 
-SITES = Path(__file__).resolve().parents[2] / "kubernetes/resources/applications/edge-sites/sites"
+SITES = Path(__file__).resolve().parents[2] / "kubernetes/resources/edge/edge-sites/sites"
 
 
 def _walk(node, path=""):

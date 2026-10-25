@@ -205,7 +205,7 @@ How to fill it in:
 
 # Owner notes (not for the agent)
 
-Register the site: save the manifest as `kubernetes/resources/applications/edge-sites/sites/<name>.yaml` in the homelab
+Register the site: save the manifest as `kubernetes/resources/edge/edge-sites/sites/<name>.yaml` in the homelab
 repo, add `sites/<name>.yaml` to `resources:` in that folder's `kustomization.yaml`, and merge; Flux applies it
 (deleting the file removes the site). Alternatively `kubectl apply -f` it for a quick test.
 
