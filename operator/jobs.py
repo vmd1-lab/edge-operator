@@ -7,6 +7,8 @@ ZONE_KEY = "topology.kubernetes.io/zone"
 ZONE = "uk-home"
 ARCH_KEY = "kubernetes.io/arch"
 LABEL_MANAGED = "app.kubernetes.io/managed-by"
+LABEL_NAME = "app.kubernetes.io/name"  # required on every pod by the vmd1-metadata admission policy
+SECCOMP = {"type": "RuntimeDefault"}  # required on every container by vmd1-app-hardening
 LABEL_SITE = "edge.vmd1.dev/site"
 LABEL_KIND = "edge.vmd1.dev/kind"
 MANAGER = "edge-operator"
@@ -55,7 +57,7 @@ def owner_ref(site: dict) -> dict:
 
 
 def _labels(site_name: str, kind: str) -> dict:
-    return {LABEL_MANAGED: MANAGER, LABEL_SITE: site_name, LABEL_KIND: kind}
+    return {LABEL_MANAGED: MANAGER, LABEL_NAME: f"edge-{kind}", LABEL_SITE: site_name, LABEL_KIND: kind}
 
 
 def kaniko_args(dest_ref: str, context: str, dockerfile: str = "Dockerfile") -> list[str]:
@@ -92,7 +94,7 @@ def build_job(site: dict, seq: int, secret_keys: list[str], cfg: dict) -> dict:
                 "spec": {
                     "restartPolicy": "Never", "automountServiceAccountToken": False,
                     "nodeSelector": build_node_selector(),
-                    "securityContext": {"fsGroup": 1001},
+                    "securityContext": {"fsGroup": 1001, "seccompProfile": SECCOMP},
                     "initContainers": [{
                         "name": "build", "image": cfg["builder_image"], "args": args, "env": env,
                         "securityContext": {"runAsUser": 1001, "runAsNonRoot": True, "allowPrivilegeEscalation": False},
@@ -103,6 +105,8 @@ def build_job(site: dict, seq: int, secret_keys: list[str], cfg: dict) -> dict:
                     "containers": [{
                         "name": "kaniko", "image": cfg["kaniko_image"],
                         "args": kaniko_args(dest, "dir:///out/ctx"),
+                        # Kaniko must run as root (the namespace carries allow-root) but needs no escalation.
+                        "securityContext": {"allowPrivilegeEscalation": False},
                         "volumeMounts": [{"name": "out", "mountPath": "/out"},
                                          {"name": "registry-auth", "mountPath": "/kaniko/.docker", "readOnly": True}],
                         "resources": {"requests": {"cpu": "100m", "memory": "128Mi"},
@@ -228,7 +232,7 @@ def ingress_route(sites: list[dict], auth_domains=DEFAULT_AUTH_DOMAINS) -> dict:
 
 
 def cron_job(site_name: str, domain: str, index: int, expr: str, site: dict, cfg: dict) -> dict:
-    labels = {LABEL_MANAGED: MANAGER, LABEL_SITE: site_name, LABEL_KIND: "cron"}
+    labels = _labels(site_name, "cron")
     url = f"http://edge-sites.{NAMESPACE}.svc/__edge/scheduled?cron=" + re.sub(
         r"[^A-Za-z0-9_.~-]", lambda m: "%%%02X" % ord(m.group(0)), expr)
     return {
@@ -243,8 +247,10 @@ def cron_job(site_name: str, domain: str, index: int, expr: str, site: dict, cfg
                 "spec": {
                     "restartPolicy": "Never", "automountServiceAccountToken": False,
                     "nodeSelector": {ZONE_KEY: ZONE},
+                    "securityContext": {"seccompProfile": SECCOMP},
                     "containers": [{
                         "name": "trigger", "image": cfg["curl_image"],
+                        "securityContext": {"allowPrivilegeEscalation": False},
                         "command": ["sh", "-c", f'curl -fsS --max-time 60 -X POST -H "Host: {domain}" '
                                     f'-H "X-Edge-Cron-Token: $EDGE_CRON_TOKEN" "{url}"'],
                         "env": [{"name": "EDGE_CRON_TOKEN", "valueFrom": {"secretKeyRef": {

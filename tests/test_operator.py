@@ -385,3 +385,20 @@ def test_valid_and_absent_tailnet_only_have_no_error():
     for spec in ({"domain": "a.vmd1.dev"}, {"domain": "a.vmd1.dev", "tailnetOnly": True},
                  {"domain": "a.vmd1.dev", "tailnetOnly": False}):
         assert jobs.tailnet_error(spec) is None
+
+
+def _pod_templates():
+    build = jobs.build_job(SITE, 1, [], CFG)["spec"]["template"]
+    cron = jobs.cron_job("w", "w.vmd1.dev", 0, "*/5 * * * *", SITE, CFG)["spec"]["jobTemplate"]["spec"]["template"]
+    return [build, cron]
+
+
+def test_pods_satisfy_admission_policies():
+    # vmd1-metadata and vmd1-app-hardening are in Deny; vmd1-web only exempts allow-root / allow-writable-rootfs.
+    for tpl in _pod_templates():
+        spec = tpl["spec"]
+        assert tpl["metadata"]["labels"].get("app.kubernetes.io/name")
+        for c in spec["containers"] + spec.get("initContainers", []):
+            assert c["securityContext"]["allowPrivilegeEscalation"] is False, c["name"]
+            seccomp = c["securityContext"].get("seccompProfile") or spec["securityContext"]["seccompProfile"]
+            assert seccomp["type"] in ("RuntimeDefault", "Localhost"), c["name"]
