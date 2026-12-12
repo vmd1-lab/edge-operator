@@ -84,14 +84,6 @@ Supported: `fetch` and `scheduled` handlers, `vars`, secrets (`spec.secretRef`),
 `triggers.crons`, `[env.x]`. **Any binding is rejected at build time** (KV, D1, R2, Durable Objects, Queues, AI, assets, ...);
 KV is a deferred design (PLAN.md, Appendix A). `domain` must be set on the EdgeSite (wrangler `routes` are ignored).
 
-## vmd1 badge
-
-Every HTML page served by an edge site (static and Worker) gets a small fixed bottom-right vmd1 badge linking to
-vmd1.dev (black chip; a light border is added when the visitor's OS prefers dark mode). It is injected at serve time by an nginx `sub_filter` on `</body>` ([runtime/nginx.conf](runtime/nginx.conf)),
-so sites need no change and it applies on the next runtime image rollout, not per site. Non-HTML responses are untouched;
-Worker proxy blocks send `Accept-Encoding ""` upstream so the body can be rewritten. A site with a strict CSP must allow
-inline styles and `img-src https://cdn.example.org`. There is no per-site opt-out yet.
-
 ## Local development
 
 ```bash

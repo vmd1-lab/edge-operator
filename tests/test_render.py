@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import schema
 from render import capnp_str, nginx_quote, render_server, secret_env_name, worker_service
 
@@ -38,25 +36,6 @@ def test_clean_urls_off():
 def test_worker_server_proxies_to_socket():
     out = render_server("worker", "hello", "hello.dev", [])
     assert "proxy_pass http://unix:/run/edge/hello.sock;" in out and "location = /health" in out
-
-
-def test_worker_proxy_clears_accept_encoding_so_the_badge_can_be_injected():
-    out = render_server("worker", "hello", "hello.dev", [])
-    assert 'proxy_set_header Accept-Encoding "";' in out
-
-
-def test_runtime_nginx_injects_the_vmd1_badge_globally():
-    conf = (Path(__file__).resolve().parents[1] / "runtime" / "nginx.conf").read_text()
-    http = conf.split("http {", 1)[1]
-    line = next(l for l in http.splitlines() if l.strip().startswith("sub_filter '</body>'"))
-    assert line.rstrip().endswith("</body>';")
-    assert "https://vmd1.dev" in line and "corner-logo-link" in line
-    # nginx string literal: no variables, no stray single quotes inside the replacement
-    replacement = line.split("'</body>' '", 1)[1].rsplit("';", 1)[0]
-    assert "$" not in replacement and "'" not in replacement
-    assert "sub_filter_once on;" in http and "sub_filter_types text/html;" in http
-    # set in the http block (not inside a server), so every site inherits it
-    assert http.index("sub_filter '</body>'") < http.index("server {")
 
 
 def test_capnp_escaping_and_service():
