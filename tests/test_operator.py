@@ -7,7 +7,7 @@ SITE = {"apiVersion": "edge.vmd1.dev/v1alpha1", "kind": "EdgeSite",
         "metadata": {"name": "docs", "namespace": "vmd1-web", "uid": "u-1"},
         "spec": {"domain": "docs.vmd1.dev", "aliases": ["www.docs.vmd1.dev"], "repo": "https://github.com/vmd1/docs",
                  "branch": "main", "path": "web"}}
-CFG = {"builder_image": "ghcr.io/vmd1/edge-builder:latest", "runtime_image": "ghcr.io/vmd1/edge-runtime:latest",
+CFG = {"builder_image": "ghcr.io/vmd1-lab/edge-builder:latest", "runtime_image": "ghcr.io/vmd1-lab/edge-runtime:latest",
        "kaniko_image": "gcr.io/kaniko-project/executor:v1.23.2", "curl_image": "curlimages/curl:8",
        "registry_host": "registry.example.com", "registry_url": "https://registry.example.com"}
 
