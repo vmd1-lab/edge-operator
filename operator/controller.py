@@ -486,6 +486,15 @@ def reconcile_routing(served: list[dict], sites: list[dict]):
         ignore_404(batch.delete_namespaced_cron_job, name, NS)
 
 
+def already_served(sites: list[dict], served: list[dict]) -> list[dict]:
+    """Served entries whose site still says Built. A rebuild that yields the same image changes no manifest, so no
+    rollout would ever move those sites on to Ready."""
+    by_name = {e["name"]: e for e in served}
+    return [by_name[n] for s in sites
+            if (st := s.get("status") or {}).get("phase") == "Built"
+            and (n := s["metadata"]["name"]) in by_name and st.get("imageRef") == by_name[n]["imageRef"]]
+
+
 def manifest_tick():
     """Publish the desired site set and wait until every edge pod has applied it."""
     sites = list_sites()
@@ -533,6 +542,10 @@ def manifest_tick():
                 mark_sites(flight, phase="Syncing",
                            message=f"{len(ok)}/{len(statuses)} ready edge pods have applied the update")
 
+    if not state.get("rolling"):
+        for e in already_served(sites, served):
+            mark_sites([e], phase="Ready", message="", servedImage=e["imageRef"])
+
     reconcile_routing(served, sites)
 
     # Worker secrets changed: bump the pod-template annotation (rolling restart picks up the new env)
@@ -556,6 +569,8 @@ async def bundle_loop():
 @kopf.on.startup()
 async def startup(settings: kopf.OperatorSettings, **_):
     settings.posting.level = logging.WARNING
+    # The operator has namespaced permissions only and watches one namespace: do not watch namespaces or CRDs.
+    settings.scanning.disabled = True
     settings.persistence.progress_storage = kopf.AnnotationsProgressStorage(prefix="edge.vmd1.dev")
     asyncio.get_running_loop().create_task(bundle_loop())
 
