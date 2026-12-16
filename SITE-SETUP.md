@@ -192,7 +192,7 @@ How to fill it in:
   proposal. Hostnames must be lowercase. One-level names under `vmd1.dev`, `example.org`, `example.edu` and `example.net`
   need no DNS or certificate work; anything else (other domains, `a.b.vmd1.dev`) does, so flag it. Never reuse a hostname that is
   already an EdgeSite (e.g. `vmd1.dev` and `gossip.vmd1.dev` are taken).
-- **`repo`**: must be an `https://github.com/vmd1/...` URL (other hosts are rejected by the platform).
+- **`repo`**: the repo's https URL. Any owner or host is accepted.
 - **Private repo / Worker secrets:** say which Secrets the owner must create in the `vmd1-web` namespace and which keys
   they need (for Worker secrets: the key names your code reads from `env`, e.g. `API_KEY`; for private repos: key `token`).
 - Include a one-paragraph summary: type, project directory, what the build does, anything the owner must decide.
@@ -216,7 +216,7 @@ repo, add `sites/<name>.yaml` to `resources:` in that folder's `kustomization.ya
 
 Rules the platform enforces: `domain`/`aliases` must be unique across EdgeSites (the later one becomes `Invalid`); a
 hostname must not also be served by another IngressRoute; `repo` must match the operator allowlist
-(`EDGE_REPO_ALLOWLIST`, default `^https://github\.com/vmd1/`).
+(`EDGE_REPO_ALLOWLIST`, set to `.*` on this platform).
 
 ```bash
 kubectl get edgesites -n vmd1-web                 # PHASE: Building -> Built -> Syncing -> Ready
