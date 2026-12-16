@@ -42,7 +42,7 @@ JSON_MERGE = "application/merge-patch+json"
 CFG = {
     "builder_image": os.environ.get("BUILDER_IMAGE", "ghcr.io/vmd1-lab/edge-builder:latest@sha256:522c873ea7e8d5bedfc381457a1f527bc52a8ecc932860da4b36d04d8cb0793f"),
     "runtime_image": os.environ.get("RUNTIME_IMAGE", "ghcr.io/vmd1-lab/edge-runtime:latest@sha256:568070514e707456b882faf33d518b819d736a35692d0930b151eb87f0ce8826"),
-    "kaniko_image": os.environ.get("KANIKO_IMAGE", "gcr.io/kaniko-project/executor:v1.24.0@sha256:4e7a52dd1f14872430652bb3b027405b8dfd17c4538751c620ac005741ef9698"),
+    "kaniko_image": os.environ.get("KANIKO_IMAGE", "ghcr.io/osscontainertools/kaniko:v1.24.1@sha256:aea05989e15579f504568962631c4d018660bdfa658d827d95aa666b109bdf7e"),
     "curl_image": os.environ.get("CURL_IMAGE", "curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c"),
     # Domains that have an oauth2-proxy-<domain-slug> middleware (Authelia login) usable by `spec.auth`.
     "auth_domains": tuple(d for d in os.environ.get("EDGE_AUTH_DOMAINS", ",".join(jobs.DEFAULT_AUTH_DOMAINS)).split(",") if d),
