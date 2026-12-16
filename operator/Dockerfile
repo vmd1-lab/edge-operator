@@ -1,6 +1,6 @@
-# Build with the edge-services/ directory as context.
+# Build with the repository root as context.
 FROM python:3.12-slim@sha256:cb33f7f771ecec2ef1225cf39b159591a040391bd73e4c01f00fdfc4c47611d2
-LABEL org.opencontainers.image.source="https://github.com/vmd1-lab/homelab"
+LABEL org.opencontainers.image.source="https://github.com/vmd1-lab/edge-operator"
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates nginx-light \
  && rm -rf /var/lib/apt/lists/*
 COPY operator/requirements.txt /app/requirements.txt

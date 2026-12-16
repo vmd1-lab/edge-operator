@@ -231,11 +231,11 @@ applied it and it is routed), `Failed` (see `status.message`; the previous versi
 or when the spec changes), `Invalid` (hostname conflict or disallowed repo).
 
 Timing: the branch is polled about every 5 minutes; the manifest reaches pods in up to 1-2 minutes; a brand-new hostname is
-routed only after every edge pod has applied it. Validate a serve config (`edge-serve.yml`, or the `spec.serve` mapping saved as YAML) locally from a homelab checkout (needs
+routed only after every edge pod has applied it. Validate a serve config (`edge-serve.yml`, or the `spec.serve` mapping saved as YAML) locally from a checkout of this repository (needs
 `pip install pyyaml`):
 
 ```bash
-python3 -c "import sys; sys.path.insert(0,'edge-services/builder'); import schema; print(schema.parse_edge_serve(open(sys.argv[1]).read())['serving'])" edge-serve.yml
+python3 -c "import sys; sys.path.insert(0,'builder'); import schema; print(schema.parse_edge_serve(open(sys.argv[1]).read())['serving'])" edge-serve.yml
 ```
 
 Worker secrets: create a Secret in `vmd1-web` (SOPS-encrypted `secrets.sops.yaml`, like the other apps) whose keys are

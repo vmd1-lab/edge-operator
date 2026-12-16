@@ -1,18 +1,20 @@
-# edge-services
+# edge-operator
 
 CRD-driven, stateless edge serving. Declare an `EdgeSite`; the in-cluster `edge-operator` builds it on the
 `uk-home` nodes and pushes a small per-site image to the in-cluster registry. The edge pods run a fixed runtime image whose
-`edge-agent` fetches just the changed site (no image pull, no restart) and hot-swaps it. See [PLAN.md](PLAN.md) for the design and [../kubernetes/resources/edge/edge-sites](../kubernetes/resources/edge/edge-sites/README.md) for the deployment.
+`edge-agent` fetches just the changed site (no image pull, no restart) and hot-swaps it. See [PLAN.md](PLAN.md) for the design.
+
+This repository holds the source of the three images (`ghcr.io/vmd1-lab/edge-operator`, `edge-runtime`, `edge-builder`). The cluster manifests (CRD, operator, DaemonSet, EdgeSites) live in the private homelab repository, which pins the images by digest. Some docs here refer to paths in it.
 
 ## Layout
 
 | Path | Purpose |
 | :--- | :--- |
-| [../kubernetes/resources/](../kubernetes/resources/edge/edge-sites/README.md) | All cluster manifests (CRD, operator, DaemonSet, EdgeSites) live here, not in this directory. |
 | [builder/](builder) | Build engine (`builder.py`), `edge-serve.yml`/wrangler validation (`schema.py`), nginx + workerd rendering (`render.py`, `nginx_template.conf`), config assembly (`bundle.py`), `Dockerfile.builder`. |
-| [operator/](operator) | `controller.py` (kopf), `jobs.py` (Job/manifest/IngressRoute builders), `fastbuild.py` (no-Job path for plain static sites), `Dockerfile` (context `edge-services/`). |
-| [runtime/](runtime) | Edge runtime image: nginx (tuned) + workerd + `edge_agent.py` (PID 1: sync, validate, swap, reload). Build context is `edge-services/`. |
-| [tests/](tests) | Unit tests (`python -m pytest edge-services/tests`). |
+| [operator/](operator) | `controller.py` (kopf), `jobs.py` (Job/manifest/IngressRoute builders), `fastbuild.py` (no-Job path for plain static sites), `Dockerfile` (context: repository root). |
+| [runtime/](runtime) | Edge runtime image: nginx (tuned) + workerd + `edge_agent.py` (PID 1: sync, validate, swap, reload). Build context is the repository root. |
+| [tests/](tests) | Unit tests (`python -m pytest tests`). |
+| [scripts/](scripts) | `adopt-manual-build.sh`: hand a manually built site image to the operator. |
 
 > **Setting up a site?** See [SITE-SETUP.md](SITE-SETUP.md): the exact file formats and a checklist written so another agent can do it.
 
@@ -88,5 +90,12 @@ KV is a deferred design (PLAN.md, Appendix A). `domain` must be set on the EdgeS
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pytest pyyaml jinja2 croniter kopf kubernetes
-.venv/bin/python -m pytest edge-services/tests
+.venv/bin/python -m pytest tests
 ```
+
+## CI
+
+[`images.yaml`](.github/workflows/images.yaml) runs the unit tests on pull requests. On `main` it also builds only the
+images whose files changed ([`images-changes.sh`](.github/scripts/images-changes.sh)) and publishes `latest` and the
+commit SHA: `edge-operator` for amd64 and arm64, `edge-runtime` and `edge-builder` for amd64. A manual run builds all
+three. Renovate keeps the dependencies pinned.
