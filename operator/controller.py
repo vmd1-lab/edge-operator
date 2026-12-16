@@ -40,8 +40,8 @@ ANN_SECRETS_HASH = "edge.vmd1.dev/secrets-hash"
 JSON_MERGE = "application/merge-patch+json"
 
 CFG = {
-    "builder_image": os.environ.get("BUILDER_IMAGE", "ghcr.io/vmd1-lab/edge-builder:latest@sha256:522c873ea7e8d5bedfc381457a1f527bc52a8ecc932860da4b36d04d8cb0793f"),
-    "runtime_image": os.environ.get("RUNTIME_IMAGE", "ghcr.io/vmd1-lab/edge-runtime:latest@sha256:568070514e707456b882faf33d518b819d736a35692d0930b151eb87f0ce8826"),
+    "builder_image": os.environ.get("BUILDER_IMAGE", "ghcr.io/vmd1-lab/edge-builder:latest@sha256:ab7652eda0711d1d1a0bba4c86ab289f5ef2625bb0ef8314de1b149f4dd0ca73"),
+    "runtime_image": os.environ.get("RUNTIME_IMAGE", "ghcr.io/vmd1-lab/edge-runtime:latest@sha256:3505a970f5ab80cc121af03c7afbea6c21afbc51a519282dec94a9209a8c631a"),
     "kaniko_image": os.environ.get("KANIKO_IMAGE", "gcr.io/kaniko-project/executor:v1.24.0@sha256:4e7a52dd1f14872430652bb3b027405b8dfd17c4538751c620ac005741ef9698"),
     "curl_image": os.environ.get("CURL_IMAGE", "curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c"),
     # Domains that have an oauth2-proxy-<domain-slug> middleware (Authelia login) usable by `spec.auth`.
