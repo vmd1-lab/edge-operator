@@ -2,7 +2,7 @@ import json
 import subprocess
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[2] / ".github/scripts/images-changes.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/images-changes.sh"
 
 
 def run(*files):
@@ -16,7 +16,7 @@ def decide(*files):
 
 
 def test_docs_and_manifests_build_nothing():
-    assert decide("SITE-SETUP.md", "PLAN.md", "README.md") == (False, [])
+    assert decide("SITE-SETUP.md", "README.md") == (False, [])
     assert decide("renovate.json") == (False, [])
     assert decide() == (False, [])
 

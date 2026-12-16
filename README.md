@@ -2,7 +2,7 @@
 
 CRD-driven, stateless edge serving. Declare an `EdgeSite`; the in-cluster `edge-operator` builds it on the
 `uk-home` nodes and pushes a small per-site image to the in-cluster registry. The edge pods run a fixed runtime image whose
-`edge-agent` fetches just the changed site (no image pull, no restart) and hot-swaps it. See [PLAN.md](PLAN.md) for the design.
+`edge-agent` fetches just the changed site (no image pull, no restart) and hot-swaps it.
 
 This repository holds the source of the three images (`ghcr.io/vmd1-lab/edge-operator`, `edge-runtime`, `edge-builder`). The cluster manifests (CRD, operator, DaemonSet, EdgeSites) live in the private homelab repository, which pins the images by digest. Some docs here refer to paths in it.
 
@@ -84,7 +84,7 @@ A repo (or `spec.path`) containing `wrangler.toml|json|jsonc|yaml` is built with
 
 Supported: `fetch` and `scheduled` handlers, `vars`, secrets (`spec.secretRef`), `compatibility_date/flags`,
 `triggers.crons`, `[env.x]`. **Any binding is rejected at build time** (KV, D1, R2, Durable Objects, Queues, AI, assets, ...);
-KV is a deferred design (PLAN.md, Appendix A). `domain` must be set on the EdgeSite (wrangler `routes` are ignored).
+KV is a deferred design. `domain` must be set on the EdgeSite (wrangler `routes` are ignored).
 
 ## Local development
 
