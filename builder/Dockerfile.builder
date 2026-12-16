@@ -1,5 +1,6 @@
 # Build environment for edge-services build Jobs (amd64, uk-home nodes only).
 FROM node:24-bookworm-slim@sha256:91acba91b842bec0bf7ea6f5e09c644c7ccad72c4996ed9616d861d1c7cd60d4
+LABEL org.opencontainers.image.source="https://github.com/vmd1-lab/homelab"
 
 ARG HUGO_VERSION=0.165.0
 ARG WRANGLER_VERSION=4
