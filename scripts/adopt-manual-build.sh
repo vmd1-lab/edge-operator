@@ -7,6 +7,8 @@
 # publishes it to the edge agents and carries on as usual: the next new commit triggers a normal build.
 # Run it with the cluster's kubectl context. Needs python3 with pyyaml (for the operator's own site_hash).
 set -euo pipefail
+: "${REGISTRY_HOST:?set REGISTRY_HOST to the registry the image was pushed to}"
+export REGISTRY_HOST
 
 site=${1:?site name}
 digest=${2:?sha256 digest}
@@ -35,7 +37,7 @@ rebuild = (site["metadata"].get("annotations") or {}).get("edge.vmd1.dev/rebuild
 desired = jobs.site_hash(site["spec"], json.loads(os.environ["KEYS"]), rebuild)
 print(json.dumps({"status": {
     "buildJob": None, "phase": "Built", "message": "",
-    "imageRef": f"{os.environ.get('REGISTRY_HOST', 'registry.example.com')}/edge/site-{os.environ['SITE']}@{os.environ['DIGEST']}",
+    "imageRef": f"{os.environ['REGISTRY_HOST']}/edge/site-{os.environ['SITE']}@{os.environ['DIGEST']}",
     "builtHash": desired, "failedHash": None, "failedAt": None,
     "lastBuildSha": res["sha"], "type": res["type"], "crons": res.get("crons", []),
     "lastBuildTime": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
