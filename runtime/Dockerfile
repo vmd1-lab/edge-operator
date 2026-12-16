@@ -1,6 +1,6 @@
 # Edge runtime: nginx + workerd + edge-agent. Content is synced at runtime, so this image changes rarely.
 # Build with the repository root as context.
-FROM node:24-bookworm-slim@sha256:91acba91b842bec0bf7ea6f5e09c644c7ccad72c4996ed9616d861d1c7cd60d4 AS workerd
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS workerd
 ARG WORKERD_VERSION=1.20261014.1
 RUN npm install --prefix /opt/wd "workerd@${WORKERD_VERSION}" \
  && cp "$(find /opt/wd/node_modules/@cloudflare -name workerd -type f | head -1)" /usr/local/bin/workerd
