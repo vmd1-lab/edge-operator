@@ -1,5 +1,5 @@
 # Build environment for edge-services build Jobs (amd64, uk-home nodes only).
-FROM node:24-bookworm-slim@sha256:91acba91b842bec0bf7ea6f5e09c644c7ccad72c4996ed9616d861d1c7cd60d4
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 LABEL org.opencontainers.image.source="https://github.com/vmd1-lab/edge-operator"
 
 ARG HUGO_VERSION=0.165.0
